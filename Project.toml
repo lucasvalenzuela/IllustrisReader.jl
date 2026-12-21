@@ -1,0 +1,10 @@
+name = "IllustrisReader"
+uuid = "cafd9df8-caec-4d4b-9f4f-8a000d6c0d3b"
+authors = ["Lucas Valenzuela"]
+version = "0.1.0"
+
+[compat]
+julia = "1.12"
+
+[workspace]
+projects = ["docs", "test"]
