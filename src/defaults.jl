@@ -152,11 +152,12 @@ function default_particle_config()
     )
     add_property!(c, "Machnumber", _NONE, :Machnumber, :machnumber, :mach)
     add_property!(c, "MagneticField", _BFIELD, -2, :MagneticField, :magnetic_field, :bfield)
-    # in Heaviside-Lorentz units, unlike MagneticField
+    # In Heaviside-Lorentz units, unlike MagneticField. It scales as h^2 / a^3, a magnetic field divided by a length. The
+    # data specification gives h^3 instead.
     add_property!(
         c,
         "MagneticFieldDivergence",
-        (p -> sqrt(4π) * _GAUSS * p.h0^3, u"Gauss/kpc"),
+        (p -> sqrt(4π) * _GAUSS * p.h0^2, u"Gauss/kpc"),
         -3,
         :MagneticFieldDivergence,
         :magnetic_field_divergence,
@@ -178,7 +179,9 @@ function default_particle_config()
     add_property!(c, "TracerID", _NONE, :TracerID, :tracer_id)
     add_property!(c, "ParentID", _NONE, :ParentID, :parent_id)
     add_property!(c, "BirthPos", _POS, 1, :BirthPos, :pos_birth)
-    add_property!(c, "BirthVel", _VEL, 1, :BirthVel, :vel_birth)
+    # The peculiar velocity at the formation times the scale factor at that time, which differs between the stars, so no
+    # factor for the snapshot applies. This differs from the data specification, which gives km/s sqrt(a).
+    add_property!(c, "BirthVel", (nothing, u"km/s"), :BirthVel, :vel_birth)
     add_property!(
         c,
         "GFM_StellarPhotometrics",

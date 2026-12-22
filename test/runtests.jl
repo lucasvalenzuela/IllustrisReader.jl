@@ -89,6 +89,9 @@ end
         @test physical(particles, :Coordinates) ≈ a / h0 * u"kpc"
         @test physical(particles, :Masses) ≈ 1e10 / h0 * u"Msun"
         @test physical(particles, :Velocities) ≈ sqrt(a) * u"km/s"
+        # the scale factor at the formation of each star is not applied
+        @test physical(particles, :BirthVel) == 1u"km/s"
+        @test conversion(particles, :BirthVel; h0, z, units=:comoving) == 1u"km/s"
         @test physical(particles, :Potential) ≈ 1 / a * u"(km/s)^2"
         @test physical(particles, :Density) ≈ 1e10 / h0 / (a / h0)^3 * u"Msun/kpc^3"
         @test physical(particles, :SubfindVelDisp) ≈ 1u"km/s"
@@ -96,7 +99,7 @@ end
         @test physical(particles, :GFM_AGNRadiation) ≈ 1 / 4π * u"erg/s/cm^2"
         gauss = 1u"Gauss"
         @test physical(particles, :MagneticField) ≈ h0 / a^2 * 2.6015e-6gauss rtol = 1e-4
-        @test physical(particles, :MagneticFieldDivergence) ≈ sqrt(4π) * h0^3 / a^3 * 2.6015e-6gauss / u"kpc" rtol =
+        @test physical(particles, :MagneticFieldDivergence) ≈ sqrt(4π) * h0^2 / a^3 * 2.6015e-6gauss / u"kpc" rtol =
             1e-4
         @test physical(particles, :BH_Pressure) ≈
               1e10 / h0 * u"Msun" / (1u"kpc" / h0) / (1u"kpc" / 1u"km/s" / h0)^2 / a^3

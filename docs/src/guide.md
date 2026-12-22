@@ -307,6 +307,11 @@ The conversions of some properties need a remark:
 - `BH_BPressure` is the magnetic pressure B²/8π of the gas around a black hole, in the same units as `BH_Pressure`. The
   conversion scales it as the square of `MagneticField`, h²/a⁴. The data specification gives other powers of h and a,
   which do not agree with the magnetic fields of the gas in TNG50.
+- `MagneticFieldDivergence` is in Gauss/kpc. The conversion scales it as `MagneticField` divided by a length, h²/a³, while
+  the data specification gives h³.
+- `BirthVel` is the peculiar velocity of a star at its formation times the scale factor at that time. It is returned as
+  stored in the files, in km/s, since the scale factor differs between the stars. Divide by the scale factors for the
+  peculiar velocities: `stars[:BirthVel] ./ stars[:a_form]'`.
 - `TimeStep` is returned as stored in the files, since its units are not documented.
 - `GFM_StellarFormationTime` is the scale factor at which a star formed.
 
