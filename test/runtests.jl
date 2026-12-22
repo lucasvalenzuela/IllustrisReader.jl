@@ -1073,6 +1073,10 @@ end
             @test_throws "there is no directory" TNG50(2)
         end
         @test CRB.get_dir(TNG50(2; dir=MOCKDIR)) == MOCKDIR
+        # the same directory with a trailing slash, as a relative path, and as a symbolic link
+        for dir in (joinpath(MOCKDIR, ""), relpath(MOCKDIR), joinpath(tngdir, "TNG50-1"))
+            @test TNG50(2; dir) === TNG50(2; dir=MOCKDIR)
+        end
         @test_throws "resolution level of TNG100 has to be between 1 and 3" TNG100(4)
         @test_throws "has to be :bao or :dm" TNG50(1, :gas)
         withenv("TNG_DIR" => "/path/to/nowhere") do

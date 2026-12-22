@@ -49,7 +49,9 @@ function _get_run(box, nres, res, type, dir)
     type in (:bao, :dm, :dark) ||
         throw(ArgumentError("the type of the simulation has to be :bao or :dm, but is $(repr(type))"))
     name = string(box, "-", res, type === :bao ? "" : "-Dark")
-    rundir = abspath(isnothing(dir) ? joinpath(get_tng_dir(), name) : dir)
+    path = isnothing(dir) ? joinpath(get_tng_dir(), name) : dir
+    # the same directory gives the same simulation, however it is written; creating the simulation throws if there is none
+    rundir = isdir(path) ? realpath(path) : abspath(path)
     return _cached!(() -> IllustrisSimulation(rundir; name), _RUNS, (name, rundir))
 end
 
