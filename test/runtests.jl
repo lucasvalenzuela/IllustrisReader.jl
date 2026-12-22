@@ -484,6 +484,60 @@ end
             @test keys(read_particles(s, Pair{Symbol,Vector{Symbol}}[])) |> isempty
         end
 
+        @testset "Some of the files" begin
+            typeprops = [
+                :gas => [:id, :pos, :mass],
+                :dm => [:id, :mass],
+                :stars => [:id],
+                :wind => [:id, :a_form],
+                :bh => [:id, :pos],
+                :tracers => [:TracerID],
+            ]
+            all = read_particles(s, typeprops)
+            parts = [read_particles(s, typeprops; files=[i]) for i in 0:2]
+            select(files) = [reduce(vcat, [p[type].id for p in parts[files .+ 1]]) for (type, _) in types]
+            ids(pc) = [pc[type].id for (type, _) in types]
+            # the number of gas particles of the files, of which the second has none
+            @test [length(p.gas.id) for p in parts] == MOCK_PARTICLE_NUMBERS[1, :]
+            @test parts[1].gas.id == data[:gas]["ParticleIDs"][1:15]
+            @test size(parts[2].gas.pos) == (3, 0)
+            @test eltype(parts[2].gas.pos) == eltype(all.gas.pos)
+            @test isempty(parts[1].tracers.TracerID) && parts[2].tracers.TracerID == 3001:3007
+            @test parts[2].dm.mass isa Fill && length(parts[2].dm.mass) == 33
+            for files in ([0, 1, 2], [0, 2], [2, 0], [1, 2, 0], 0:2:2, UInt8[2, 1])
+                pc = read_particles(s, typeprops; files)
+                @test ids(pc) == select(files)
+                @test pc.gas.pos == reduce(hcat, [parts[i + 1].gas.pos for i in files])
+                @test length(pc.dm.mass) == length(pc.dm.id)
+            end
+            @test ids(read_particles(s, typeprops; files=Set([2, 0]))) == select([0, 2])
+            @test ids(read_particles(s, typeprops; files=2)) == select([0, 1])
+            for files in (3, 10, UInt(3), 0:2)
+                @test read_particles(s, typeprops; files) == all
+            end
+            @test read_particles(s; files=1).gas.id == parts[1].gas.id
+            @test read_particles(s, :gas; files=1).gas.id == parts[1].gas.id
+            @test read_particles(s, :gas, :id; files=1).gas.id == parts[1].gas.id
+            for files in (true, [true], [1.0], 1.0)
+                @test_throws "has to be an integer or a collection of integers" read_particles(
+                    s,
+                    typeprops;
+                    files,
+                )
+            end
+            for files in (0, -1, UInt(0), Int[])
+                @test_throws "files selects no files of Snapshot 98 of Box" read_particles(
+                    s,
+                    typeprops;
+                    files,
+                )
+            end
+            @test_throws "selects a file more than once: [0, 0]" read_particles(s, typeprops; files=[0, 0])
+            for files in ([1, 3], [-1])
+                @test_throws "but Snapshot 98 of Box has the files 0 to 2" read_particles(s, typeprops; files)
+            end
+        end
+
         @testset "All properties" begin
             pc = read_particles(s)
             @test issetequal(keys(pc), [:gas, :dm, :tracers, :stars, :wind, :bh])

@@ -36,6 +36,12 @@ has_subdata
 CosmoParticles.redshift(::IllustrisSnapshot)
 ```
 
+## Particle functions
+
+```@docs
+CosmoReaderBase.read_particles(::IllustrisSnapshot, ::AbstractVector{<:Union{Tuple,Pair}})
+```
+
 ## Merger tree functions and types
 
 ```@docs

@@ -209,6 +209,48 @@ function _read_ranges(s::IllustrisSnapshot, requests, ranges)
     return vals, length.(ranges)
 end
 
+# The values and numbers of `_read_ranges` for all particles in the files with the 0-based numbers `files`, in their order.
+function _read_files(s::IllustrisSnapshot, requests, files)
+    # consecutive files are read together into the same arrays
+    firsts = [k for k in eachindex(files) if k == firstindex(files) || files[k] != files[k - 1] + 1]
+    lasts = [firsts[2:end] .- 1; lastindex(files)]
+    parts = map(firsts, lasts) do k, l
+        ranges = map(requests) do r
+            starts = _starts(s, r)
+            (starts[files[k] + 1] + 1):starts[files[l] + 2]
+        end
+        _read_ranges(s, requests, ranges)
+    end
+    length(parts) == 1 && return only(parts)
+    vals = map(eachindex(requests)) do i
+        Dict{String,Any}(field => _join([v[i][field] for (v, _) in parts]) for field in requests[i].fields)
+    end
+    return vals, sum(last, parts)
+end
+
+# The 0-based numbers of the files that the keyword argument `files` selects.
+_file_numbers(s::IllustrisSnapshot, ::Nothing) = 0:(_number_of_files(s) - 1)
+function _file_numbers(s::IllustrisSnapshot, files)
+    nfiles = _number_of_files(s)
+    isnumber(n) = n isa Integer && !(n isa Bool)
+    numbers = isnumber(files) ? (0:(Int(min(files, nfiles)) - 1)) : files isa Bool ? [files] : collect(files)
+    all(isnumber, numbers) || throw(
+        ArgumentError(
+            "the keyword argument files has to be an integer or a collection of integers, but is $(repr(files))",
+        ),
+    )
+    isempty(numbers) && throw(ArgumentError("the keyword argument files selects no files of $s"))
+    allunique(numbers) ||
+        throw(ArgumentError("the keyword argument files selects a file more than once: $(repr(files))"))
+    all(in(0:(nfiles - 1)), numbers) || throw(
+        ArgumentError(
+            "the keyword argument files selects the files $(repr(files)), but $s has the files 0 to $(nfiles - 1)",
+        ),
+    )
+    # the particles of a set are read in the order of the files
+    return files isa AbstractSet ? sort!(numbers) : vec(numbers)
+end
+
 _number_of_files(s::IllustrisSnapshot) = length(first(_particle_info(s).starts)) - 1
 
 # The values of the fields of each request and the numbers of particles, for the particles that `select` returns as the
@@ -281,16 +323,53 @@ function _particle_collection(s::IllustrisSnapshot, requests, vals, numbers; uni
 end
 
 
+"""
+    CosmoReaderBase.read_particles(
+        s::IllustrisSnapshot,
+        typeprops::AbstractVector{<:Union{Tuple,Pair}};
+        files=nothing,
+        units::Symbol=:physical,
+        unitful::Bool=false,
+    )
+
+Reads the properties of the particle types of `typeprops`, a vector of pairs of a particle type and its properties,
+as defined by [`read_particles`](@extref CosmoReaderBase.read_particles). The keyword argument `files` restricts the
+reading to some of the files of the snapshot, e.g., to try out code on a large simulation.
+
+A particle type without particles in the snapshot, or in the files of `files`, has empty arrays of the requested
+properties.
+
+# Keyword arguments
+- `files=nothing`: which of the files `.0.hdf5`, `.1.hdf5`, … of the snapshot to read. An integer `n` reads the first
+  `n` files (all files if there are fewer). A collection of distinct integers reads the files with these numbers, in
+  ascending order for a set. Only the methods that read whole snapshots take `files`: this one,
+  `read_particles(s; files)`, and `read_particles(s, type; files)`.
+- `units::Symbol=:physical`, `unitful::Bool=false`: as defined by
+  [`read_particles`](@extref CosmoReaderBase.read_particles)
+
+# Examples
+```jldoctest
+julia> s = get_snapshot(sim, 99);
+
+julia> length(read_particles(s, [:gas => [:id]]).gas.id)
+35
+
+julia> length(read_particles(s, [:gas => [:id]]; files=1).gas.id)
+15
+```
+"""
 function CosmoReaderBase.read_particles(
     s::IllustrisSnapshot,
     typeprops::AbstractVector{<:Union{Tuple,Pair}};
+    files=nothing,
     units::Symbol=:physical,
     unitful::Bool=false,
 )
     CosmoReaderBase.assert_unit_type(units)
     requests = _particle_requests(s, typeprops)
+    filenumbers = _file_numbers(s, files)
     vals, numbers = _read_requests(s, requests) do rs
-        _read_ranges(s, rs, UnitRange{Int}[1:last(_starts(s, r)) for r in rs])
+        _read_files(s, rs, filenumbers)
     end
     return _particle_collection(s, requests, vals, numbers; units, unitful)
 end

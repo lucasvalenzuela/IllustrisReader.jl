@@ -137,6 +137,13 @@ properties of the particle config that the files have. For the large simulations
 available, so request only the types and properties that you need. Request them in one call, since each call opens the
 files again.
 
+To try out code on a large simulation, read only some of the files of a snapshot with the keyword argument `files`, e.g.,
+the first two (see [`read_particles`](@ref CosmoReaderBase.read_particles(::IllustrisSnapshot, ::AbstractVector{<:Union{Tuple,Pair}}))):
+```julia
+read_particles(snapshot, [:gas => [:pos, :mass]]; files=2)
+```
+The particles of large halos come first in the files, so these particles are not a random sample of the simulation.
+
 The masses of the dark matter particles are equal and given in the header. They are a `Fill` array of
 [FillArrays.jl](https://github.com/JuliaArrays/FillArrays.jl):
 ```jldoctest guide
