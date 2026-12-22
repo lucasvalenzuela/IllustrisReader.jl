@@ -40,8 +40,8 @@ const MOCK_HALOS = Dict(
 )
 const MOCK_SUBHALOS = Dict(
     "SubhaloGrNr" => Int32[0, 0, 0, 1, 1],
-    # the index of the parent within the halo
-    "SubhaloParent" => Int32[0, 0, 1, 0, 0],
+    # the index of the parent within the halo; the main subhalo of the second halo has a parent, as in some TNG halos
+    "SubhaloParent" => Int32[0, 0, 1, 1, 0],
     "SubhaloLen" => Int32[40, 10, 5, 20, 5],
     "SubhaloMass" => Float32[4, 1, 0.5, 2, 0.5],
     "SubhaloMassType" => Float32[1 0 0 1 0; 2 1 0.5 1 0.5; 0 0 0 0 0; 0 0 0 0 0; 1 0 0 0 0; 0 0 0 0 0],

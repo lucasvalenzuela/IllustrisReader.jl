@@ -258,13 +258,14 @@ end
 CosmoReaderBase.get_halo(subhalo::Subhalo{<:IllustrisSnapshot}) =
     Halo(get_snapshot(subhalo), Int(only(_read_fields(subhalo, ("SubhaloGrNr",)))))
 
-# SubhaloParent is the index of the parent subhalo among the subhalos of the halo, and 0 for the main subhalo, which
-# has no parent.
+# SubhaloParent is the index of the parent subhalo among the subhalos of the halo. In a few halos of TNG, the main
+# subhalo has the second subhalo as its parent, whose parent is the main subhalo. The main subhalo is returned without
+# a parent in all halos, so that the parents of these two do not form a loop.
 function CosmoReaderBase.get_parent_subhalo(subhalo::Subhalo{<:IllustrisSnapshot})
     haloid, parent = _read_fields(subhalo, ("SubhaloGrNr", "SubhaloParent"))
     s = get_snapshot(subhalo)
-    parentid = first(_subhalo_ids(Halo(s, Int(haloid)))) + Int(parent)
-    return parentid == subhalo.id ? nothing : Subhalo(s, parentid)
+    mainid = first(_subhalo_ids(Halo(s, Int(haloid))))
+    return subhalo.id == mainid ? nothing : Subhalo(s, mainid + Int(parent))
 end
 
 
