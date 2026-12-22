@@ -317,20 +317,25 @@ function _read_block(tree::IllustrisMergerTree, file, group, offset)
     end
 end
 
+# The numbers that are added to the links from the rows `range` for the 1-based rows that they link to.
+function _link_shifts(g, format::TreeFormat, range)
+    format.linkids || return fill(1, length(range))
+    ids = _read_range(_tree_dataset(g, "SubhaloID"), range)
+    return range .- Vector{Int}(ids)::Vector{Int}
+end
+
 # A function that returns the 1-based rows of the nodes that a field links to from the rows `range`, or 0 for none.
-function _link_rows(g, format::TreeFormat, range, total)
-    # the number that is added to a link for its row
-    shifts =
-        format.linkids ? range .- Vector{Int}(_tree_dataset(g, "SubhaloID")[range]) : fill(1, length(range))
+function _link_rows(g, format::TreeFormat, range, total, shifts=_link_shifts(g, format, range))
     return function (field)
-        links = Vector{Int}(_tree_dataset(g, field)[range])
+        # the type of the values of a dataset is only known when they are read
+        links = Vector{Int}(_read_range(_tree_dataset(g, field), range))::Vector{Int}
         rows = map((link, shift) -> link < 0 ? 0 : link + shift, links, shifts)
         all(((link, row),) -> link < 0 || 1 <= row <= total, zip(links, rows)) || throw(
             ArgumentError(
                 "the field $field of the $(format.name) merger tree links to nodes outside of $(HDF5.filename(g))",
             ),
         )
-        return Vector{Int32}(rows)
+        return Vector{Int32}(rows)::Vector{Int32}
     end
 end
 
@@ -615,7 +620,9 @@ function CosmoReaderBase.read_tree(
     fields = [_checked_tree_field(tree, prop)[1] for prop in propnames]
     links, vals, snapshotids, subhaloids = _open_group(tree, root.file, root.group) do g
         total = length(_tree_dataset(g, tree.format.subhaloid))
-        link_rows = isempty(relations) ? nothing : _link_rows(g, tree.format, range, total)
+        # the IDs of the nodes in a tree increase by 1 from row to row, so all links are shifted by the same number
+        shifts = Fill(root.row - Int(_tree_dataset(g, "SubhaloID")[root.row]), length(range))
+        link_rows = _link_rows(g, tree.format, range, total, shifts)
         map(relation -> _links_in_range(link_rows, tree.format, relation, range), relations),
         map(field -> _read_range(_tree_dataset(g, field), range), fields),
         Vector{Int}(_tree_dataset(g, "SnapNum")[range]),
