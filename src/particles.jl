@@ -62,10 +62,12 @@ end
 
 _particle_config(s::IllustrisSnapshot) = _property_config(s, AbstractParticles)
 
-# The name of the particle type in the files and its index.
+# The name of the particle type in the files and its index. For the wind particles, they are those of the stars.
 function _file_type(s::IllustrisSnapshot, type::Symbol)
     config = CosmoReaderBase.get_config(get_simulation(s))
+    # the types in the files, without :wind
     types = config.particle_types
+    # the types that can be read, with :wind
     type in CosmoReaderBase.particle_types(config) || throw(
         ArgumentError(
             "the particle type :$type is not in the config of the simulation, whose particle types are " *
@@ -108,7 +110,7 @@ function _read_requests(read, s::IllustrisSnapshot, requests)
     both = findall(r -> !isnothing(r.wind), requests)
     isempty(both) && return read(requests)
     r = requests[first(both)]
-    fields = unique(reduce(vcat, [requests[k].fields for k in both]))
+    fields = union((requests[k].fields for k in both)...)
     # the formation times are not needed without particles, in which case the simulation might not have them
     iszero(last(_starts(s, r))) || union!(fields, (_FORMATION_TIME,))
     merged = ParticleRequest(r.type, r.group, r.index, Symbol[], String[], fields, nothing, nothing)
@@ -379,13 +381,22 @@ function CosmoReaderBase.read_particles_in_cuboid(
     )
     lower, upper = tosim(lowerleft), tosim(upperright)
     boxsize = _params(s).boxsize
+    center = (lower .+ upper) ./ 2
+    # the periodic translation moves the positions in the box by at most one box length
+    all(x -> -boxsize / 2 <= x <= 3boxsize / 2, center) || throw(
+        ArgumentError(
+            "the center of the cuboid from $lowerleft to $upperright is more than half a box length outside of the box",
+        ),
+    )
     posfield = c[:pos]
     requests = _particle_requests(s, typeprops)
     vals, numbers = _read_requests(s, requests) do rs
         _read_selected(pos -> _inds_in_cuboid(pos, lower, upper, boxsize), s, rs, posfield)
     end
+    # the positions are translated in the arrays of the fields, since several identifiers of a field share its array
+    translate_pos! = shift_to_center ? translate_periodic_to_center! : translate_periodic!
     for v in vals
-        haskey(v, posfield) && _wrap!(v[posfield], (lower .+ upper) ./ 2, boxsize, shift_to_center)
+        haskey(v, posfield) && translate_pos!(Particles(:all, :pos => v[posfield]), center, boxsize)
     end
     return _particle_collection(s, requests, vals, numbers; units, unitful)
 end
@@ -393,21 +404,6 @@ end
 # The indices of the positions `pos` of which a periodic image is in the cuboid.
 _inds_in_cuboid(pos::AbstractMatrix, lower, upper, boxsize) = findall(axes(pos, 2)) do j
     all(d -> mod(pos[d, j] - lower[d], boxsize) <= upper[d] - lower[d], axes(pos, 1))
-end
-
-# Replaces the positions by their periodic images closest to `center`, relative to it if `shift`.
-function _wrap!(pos::AbstractMatrix, center, boxsize, shift::Bool)
-    for j in axes(pos, 2), d in axes(pos, 1)
-        x = pos[d, j] - center[d]
-        # positions that are not wrapped or shifted keep their exact values
-        nperiods = round(x / boxsize)
-        if shift
-            pos[d, j] = x - nperiods * boxsize
-        elseif !iszero(nperiods)
-            pos[d, j] -= nperiods * boxsize
-        end
-    end
-    return pos
 end
 
 

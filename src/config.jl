@@ -66,13 +66,15 @@ struct IllustrisReaderConfig <: AbstractCosmoReaderConfig
     end
 end
 
+# The particle types that can be read: the ones in the files, and the wind particles after the stars, whose type in the
+# files they share.
 function CosmoReaderBase.particle_types(config::IllustrisReaderConfig)
     types = _file_types(config)
     i = findfirst(type -> config.particle_types[type] == _STARS, types)
     return isnothing(i) ? types : insert!(types, i + 1, _WIND)
 end
 
-# The particle types in the files, of which the type `_STARS` includes the wind particles.
+# The particle types in the files, without :wind, since the type `_STARS` includes the wind particles.
 _file_types(config::IllustrisReaderConfig) =
     sort!(collect(keys(config.particle_types.identifiers)); by=t -> particleindex(config.particle_types, t))
 CosmoReaderBase.particle_properties(config::IllustrisReaderConfig) =

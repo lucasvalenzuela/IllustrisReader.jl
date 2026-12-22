@@ -541,6 +541,28 @@ end
             cuboid(lower, upper) = CRB.read_particles_in_cuboid(s, [:gas => [:id]], lower, upper)
             @test_throws "has to be at most the upper right corner" cuboid(ones(3), zeros(3))
             @test_throws "have to have 3 coordinates" cuboid(zeros(2), ones(2))
+            # both identifiers of the positions, which are translated once
+            pos = CRB.read_particles_in_cuboid(
+                s,
+                [:dm => [:pos, :Coordinates]],
+                [480.0, -20.0, 230.0],
+                [520.0, 20.0, 270.0];
+                units=:sim,
+                shift_to_center=true,
+            ).dm
+            @test !isempty(pos.pos) && all(abs.(pos.pos) .<= 20)
+            @test pos.Coordinates === pos.pos
+            # the largest distance of the center from the box, for which all particles are closest to it
+            border =
+                CRB.read_particles_in_cuboid(s, [:dm => [:pos]], fill(-L, 3), zeros(3); units=:sim).dm.pos
+            @test size(border, 2) == 60 && all(-L .<= border .<= 0)
+            @test_throws "is more than half a box length outside of the box" CRB.read_particles_in_cuboid(
+                s,
+                [:dm => [:pos]],
+                fill(-L - 1, 3),
+                zeros(3);
+                units=:sim,
+            )
         end
 
         @testset "Halo particles: $H $id" for (H, lens) in lentypes, id in 0:(size(lens, 2) - 1)
