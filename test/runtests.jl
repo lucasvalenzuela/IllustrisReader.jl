@@ -947,6 +947,21 @@ end
                         treenodes = nodes_in_tree(nodes[k])
                         @test treenodes ==
                               invoke(nodes_in_tree, Tuple{CRB.AbstractSimulationMergerTreeNode}, nodes[k])
+                        # the relations as columns are the stored links
+                        if format === IR._SUBLINK
+                            range = first(treenodes).row .+ (0:(length(treenodes) - 1))
+                            relations = (:next_progenitor_sibling, :first_progenitor, :descendant)
+                            columns = IR._open_group(tree, i - 1, 0) do g
+                                IR._read_relations(g, format, relations, range)
+                            end
+                            index(n) = isnothing(n) ? 0 : n.row - first(range) + 1
+                            stored(f) = index.(f.(treenodes))
+                            @test columns == (
+                                stored(next_progenitor_sibling),
+                                stored(first_progenitor),
+                                stored(descendant),
+                            )
+                        end
                         # the values of several nodes in any order
                         inds = rand(rng, eachindex(nodes), 20)
                         @test CRB.read_prop_simunits(nodes[inds], :pos) ==
@@ -1016,9 +1031,9 @@ end
             # links that are inconsistent with the order of the rows
             dir = write_mockdata(realtempdir())
             file = joinpath(dir, "postprocessing", "trees", "SubLink", "tree_extended.0.hdf5")
-            h5open(f -> f["NextProgenitorID"][2] = f["SubhaloID"][5], file, "r+")
+            h5open(f -> f["DescendantID"][2] = f["SubhaloID"][5], file, "r+")
             box = IllustrisSimulation(dir; name="Box")
-            @test_throws "to the row 5 outside of its tree" read_tree(
+            @test_throws "is not a node before it in its tree" read_tree(
                 Subhalo(get_snapshot(box, 99), 0),
                 [:vmax],
             )

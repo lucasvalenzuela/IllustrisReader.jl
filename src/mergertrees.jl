@@ -265,6 +265,9 @@ end
 
 _tree_dataset(g, field) = g[field]::HDF5.Dataset
 
+# The type of the values of a dataset is only known when they are read, so it is asserted for the code that uses them.
+_read_ints(dset, range) = Vector{Int}(_read_range(dset, range))::Vector{Int}
+
 
 # The block with the row and the index of the row in it.
 function _block(n::IllustrisMergerTreeNode)
@@ -317,25 +320,20 @@ function _read_block(tree::IllustrisMergerTree, file, group, offset)
     end
 end
 
-# The numbers that are added to the links from the rows `range` for the 1-based rows that they link to.
-function _link_shifts(g, format::TreeFormat, range)
-    format.linkids || return fill(1, length(range))
-    ids = _read_range(_tree_dataset(g, "SubhaloID"), range)
-    return range .- Vector{Int}(ids)::Vector{Int}
-end
-
 # A function that returns the 1-based rows of the nodes that a field links to from the rows `range`, or 0 for none.
-function _link_rows(g, format::TreeFormat, range, total, shifts=_link_shifts(g, format, range))
+function _link_rows(g, format::TreeFormat, range, total)
+    # the number that is added to a link for its row
+    shifts =
+        format.linkids ? range .- _read_ints(_tree_dataset(g, "SubhaloID"), range) : fill(1, length(range))
     return function (field)
-        # the type of the values of a dataset is only known when they are read
-        links = Vector{Int}(_read_range(_tree_dataset(g, field), range))::Vector{Int}
+        links = _read_ints(_tree_dataset(g, field), range)
         rows = map((link, shift) -> link < 0 ? 0 : link + shift, links, shifts)
         all(((link, row),) -> link < 0 || 1 <= row <= total, zip(links, rows)) || throw(
             ArgumentError(
                 "the field $field of the $(format.name) merger tree links to nodes outside of $(HDF5.filename(g))",
             ),
         )
-        return Vector{Int32}(rows)::Vector{Int32}
+        return Vector{Int32}(rows)
     end
 end
 
@@ -619,14 +617,10 @@ function CosmoReaderBase.read_tree(
     range = root.row:(root.row + length(nodes) - 1)
     fields = [_checked_tree_field(tree, prop)[1] for prop in propnames]
     links, vals, snapshotids, subhaloids = _open_group(tree, root.file, root.group) do g
-        total = length(_tree_dataset(g, tree.format.subhaloid))
-        # the IDs of the nodes in a tree increase by 1 from row to row, so all links are shifted by the same number
-        shifts = Fill(root.row - Int(_tree_dataset(g, "SubhaloID")[root.row]), length(range))
-        link_rows = _link_rows(g, tree.format, range, total, shifts)
-        map(relation -> _links_in_range(link_rows, tree.format, relation, range), relations),
+        _read_relations(g, tree.format, relations, range),
         map(field -> _read_range(_tree_dataset(g, field), range), fields),
-        Vector{Int}(_tree_dataset(g, "SnapNum")[range]),
-        :subhaloid in idnames ? Vector{Int}(_tree_dataset(g, tree.format.subhaloid)[range]) : Int[]
+        _read_ints(_tree_dataset(g, "SnapNum"), range),
+        :subhaloid in idnames ? _read_ints(_tree_dataset(g, tree.format.subhaloid), range) : Int[]
     end
     propcolumns = map(propnames, Tuple(vals)) do prop, val
         units === :sim && return val
@@ -648,20 +642,50 @@ function CosmoReaderBase.read_tree(
     )
 end
 
-# The linked nodes as indices in the rows `range`, or 0 for none.
-function _links_in_range(link_rows, format::TreeFormat, relation, range)
-    field =
-        relation === :first_progenitor ? format.first_progenitor :
-        relation === :descendant ? format.descendant : format.next_progenitor
-    links = link_rows(field)
-    for (i, link) in pairs(links)
-        iszero(link) && continue
-        link in range || throw(
+# The relations of a node of SubLink and all its progenitors, which are the rows `range`, as indices in `range`, or 0 for
+# none. In depth-first order, the progenitors of a node come after it in the order in which they are linked, so all
+# relations follow from the descendants.
+function _read_relations(g, format::TreeFormat, relations, range)
+    isempty(relations) && return ()
+    # the IDs of the nodes in a tree increase by 1 from row to row
+    rootid = Int(_tree_dataset(g, "SubhaloID")[first(range)])
+    descendants = _descendant_indices(_read_ints(_tree_dataset(g, format.descendant), range), rootid)
+    relations == (:descendant,) && return (descendants,)
+    first_progenitors, next_progenitors = _progenitor_indices(descendants)
+    return map(relations) do relation
+        relation === :first_progenitor ? first_progenitors :
+        relation === :descendant ? descendants : next_progenitors
+    end
+end
+
+function _descendant_indices(ids, rootid)
+    inds = zeros(Int32, length(ids))
+    # the first node is the last descendant
+    for i in 2:length(ids)
+        ind = ids[i] - rootid + 1
+        1 <= ind < i || throw(
             ArgumentError(
-                "the field $field links a progenitor of the row $(first(range)) to the row $link outside of its tree",
+                "the descendant of the node $(rootid + i - 1) in SubLink is not a node before it in its tree",
             ),
         )
-        links[i] = link - (first(range) - 1)
+        inds[i] = ind
     end
-    return links
+    return inds
+end
+
+function _progenitor_indices(descendants)
+    first_progenitors, next_progenitors = zero(descendants), zero(descendants)
+    # the progenitor of each node that was found last
+    last_progenitors = zero(descendants)
+    for i in 2:length(descendants)
+        desc = descendants[i]
+        previous = last_progenitors[desc]
+        if iszero(previous)
+            first_progenitors[desc] = i
+        else
+            next_progenitors[previous] = i
+        end
+        last_progenitors[desc] = i
+    end
+    return first_progenitors, next_progenitors
 end
