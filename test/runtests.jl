@@ -871,6 +871,33 @@ end
             @test IR._cached_value(IR._cache(box).params, 98).z == 1
         end
 
+        @testset "Rows that are read together" begin
+            rows = [1, 4, 4, 8, 9, 10, 11]
+            spans(; kwargs...) = begin
+                inds, i = UnitRange{Int}[], 1
+                while i <= length(rows)
+                    push!(inds, i:IR._last_in_span(rows, i; kwargs...))
+                    i = last(last(inds)) + 1
+                end
+                inds
+            end
+            @test spans() == [1:7]
+            @test spans(; maxgap=2) == [1:3, 4:7]
+            @test spans(; maxgap=3, maxspan=8) == [1:4, 5:7]
+            @test spans(; maxspan=1) == [1:1, 2:3, 4:4, 5:5, 6:6, 7:7]
+        end
+
+        @testset "Files with the same number" begin
+            dir = write_mockdata(realtempdir())
+            lhalotree = joinpath(dir, "postprocessing", "trees", "LHaloTree")
+            cp(joinpath(lhalotree, "trees_sf1_099.0.hdf5"), joinpath(lhalotree, "trees_sf1_050.0.hdf5"))
+            box = IllustrisSimulation(dir; name="Box")
+            @test_throws "several files of the LHaloTree merger tree with the number 0" get_tree(
+                box;
+                type=:lhalotree,
+            )
+        end
+
         @testset "Random trees with small blocks" begin
             dir = write_mockdata(realtempdir())
             rng = Xoshiro(1)

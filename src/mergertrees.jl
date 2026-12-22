@@ -163,7 +163,15 @@ function _tree_files(sim::IllustrisSimulation, format::TreeFormat)
     isdir(dir) || return files
     for name in readdir(dir; sort=false)
         m = match(format.files, name)
-        isnothing(m) || (files[parse(Int, something(m[1]))] = joinpath(dir, name))
+        isnothing(m) && continue
+        number = parse(Int, something(m[1]))
+        haskey(files, number) && throw(
+            ArgumentError(
+                "$dir has several files of the $(format.name) merger tree with the number $number: " *
+                "$(basename(files[number])) and $name",
+            ),
+        )
+        files[number] = joinpath(dir, name)
     end
     return files
 end
@@ -442,8 +450,19 @@ function CosmoReaderBase.read_prop_simunits(n::IllustrisMergerTreeNode, prop::Sy
     return _with_rownames(val, c, prop)
 end
 
-# Rows with at most this many other rows between them are read together.
+# Rows with at most this many other rows between them are read together, up to the number of rows that are held in memory
+# at the same time in addition to the values of the nodes.
 const _MAX_ROW_GAP = 1000
+const _MAX_ROW_SPAN = 2^20
+
+# The index of the last of the sorted `rows` that is read together with the one at the index `i`.
+function _last_in_span(rows, i; maxgap=_MAX_ROW_GAP, maxspan=_MAX_ROW_SPAN)
+    j = i
+    while j < lastindex(rows) && rows[j + 1] - rows[j] <= maxgap + 1 && rows[j + 1] - rows[i] < maxspan
+        j += 1
+    end
+    return j
+end
 
 function CosmoReaderBase.read_prop_simunits(nodes::AbstractVector{IllustrisMergerTreeNode}, prop::Symbol)
     isempty(nodes) &&
@@ -465,17 +484,15 @@ function CosmoReaderBase.read_prop_simunits(nodes::AbstractVector{IllustrisMerge
         end
         _open_group(tree, n.file, n.group) do g
             dset = _tree_dataset(g, field)
-            i = k
-            while i <= l
-                j = i
-                while j < l && nodelist[order[j + 1]].row - nodelist[order[j]].row <= _MAX_ROW_GAP + 1
-                    j += 1
-                end
-                rows = [nodelist[order[m]].row for m in i:j]
-                span = first(rows):last(rows)
+            rows = [nodelist[order[m]].row for m in k:l]
+            i = 1
+            while i <= length(rows)
+                j = _last_in_span(rows, i)
+                span = rows[i]:rows[j]
                 filevals = _read_range(dset, span)
                 isassigned(vals) || (vals[] = _similar(filevals, length(order)))
-                _copy_values!(vals[], order[i:j], filevals, rows .- (first(span) - 1))
+                inds = order[(k + i - 1):(k + j - 1)]
+                _copy_values!(vals[], inds, filevals, rows[i:j] .- (first(span) - 1))
                 i = j + 1
             end
         end
