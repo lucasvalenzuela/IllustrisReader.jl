@@ -1,5 +1,29 @@
 module IllustrisReader
 
-# Write your package code here.
+using Reexport
+
+@reexport using CosmoReaderBase
+using CosmoReaderBase: AbstractCosmoReaderConfig
+using CosmoReaderBase.ConfigManager
+@reexport using CosmoParticles
+using Cosmology: Cosmology, cosmology
+using HDF5: HDF5, attributes, h5open
+@reexport using Unitful, UnitfulAstro
+
+export IllustrisSimulation, IllustrisReaderConfig, IllustrisSnapshot
+export TNG50, TNG100, TNG300
+export has_snapdata, has_subdata
+
+export ConfigManager
+
+public default_particle_types, default_particle_config, default_halo_config, default_subhalo_config
+public get_tng_dir, clear_cache!, clear_runs!
+
+include("cache.jl")
+include("defaults.jl")
+include("config.jl")
+include("simulation.jl")
+include("snapshot.jl")
+include("runs.jl")
 
 end
