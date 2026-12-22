@@ -1,4 +1,4 @@
-# The conversions from the simulation units of the IllustrisTNG simulations to comoving units, as the factor and the unit.
+# The conversions from the simulation units of the Illustris and IllustrisTNG simulations to comoving units, as the factor and the unit.
 # The factors take the parameters `p` of a snapshot, with the little h `p.h0` and the redshift `p.z`. CosmoReaderBase
 # multiplies the values by the factor for comoving units, and further by the scale factor a = 1 / (1 + z) to the power
 # of the distance exponent of the property for physical units.
@@ -29,16 +29,26 @@ const _GAUSS = 2.6015198102738577e-6
 const _BFIELD = (p -> _GAUSS * p.h0, u"Gauss")
 const _NONE = (nothing, nothing)
 
-const _ELEMENTS = (:H, :He, :C, :N, :O, :Ne, :Mg, :Si, :Fe, :Ej)
+# The kinds of simulations, whose files differ in some fields and particle types.
+const _KINDS = (:tng, :illustris, :zoom)
+
+_check_kind(kind) =
+    kind in _KINDS ||
+    throw(ArgumentError("the kind of simulation has to be :tng, :illustris, or :zoom, but is $(repr(kind))"))
+
+# The names of the elements in the metal fractions. Illustris does not have the last value, all other elements.
+_elements(kind) =
+    kind === :illustris ? (:H, :He, :C, :N, :O, :Ne, :Mg, :Si, :Fe) :
+    (:H, :He, :C, :N, :O, :Ne, :Mg, :Si, :Fe, :Ej)
 const _BANDS = (:u, :b, :V, :K, :g, :r, :i, :z)
 # the names of the particle types 0 to 5 in the properties by type of the halos and subhalos
-const _TYPE_NAMES = (:gas, :dm, :none, :tracers, :stars, :bh)
+_type_names(kind) = (:gas, :dm, kind === :zoom ? :bound1 : :none, :tracers, :stars, :bh)
 
 """
-    IllustrisReader.default_particle_types()
+    IllustrisReader.default_particle_types(kind::Symbol=:tng)
 
-Returns the particle types of the IllustrisTNG simulations: `:gas` (type 0), `:dm` (1), `:tracers` (3), `:stars` (4),
-and `:bh` (5).
+Returns the particle types of the simulations: `:gas` (type 0), `:dm` (1), `:tracers` (3), `:stars` (4), and `:bh` (5).
+For the kind of simulation `kind=:zoom`, they include the low-resolution dark matter `:bound1` (2).
 
 The files also hold the wind particles, gas in the wind phase, as type 4. They have a `GFM_StellarFormationTime` of at
 most 0 and are read as the additional particle type `:wind`, so `:stars` does not include them.
@@ -49,10 +59,12 @@ julia> IllustrisReader.default_particle_types()[:stars]
 "PartType4"
 ```
 """
-function default_particle_types()
+function default_particle_types(kind::Symbol=:tng)
+    _check_kind(kind)
     c = ParticleTypeConfig{String}()
     add_particle_type!(c, "PartType0", :gas, 1)
     add_particle_type!(c, "PartType1", :dm, 2)
+    kind === :zoom && add_particle_type!(c, "PartType2", :bound1, 3)
     add_particle_type!(c, "PartType3", :tracers, 4)
     add_particle_type!(c, "PartType4", :stars, 5)
     add_particle_type!(c, "PartType5", :bh, 6)
@@ -60,10 +72,10 @@ function default_particle_types()
 end
 
 """
-    IllustrisReader.default_particle_config()
+    IllustrisReader.default_particle_config(kind::Symbol=:tng)
 
-Returns the default config of the particle properties, with their names in the files, units, and identifiers. It has
-the properties of all supported simulations, of which a simulation or snapshot can have only some.
+Returns the default config of the particle properties for the kind of simulation, `:tng`, `:illustris`, or `:zoom`, with
+their names in the files, units, and identifiers. A simulation or snapshot can have only some of the properties.
 
 # Examples
 ```jldoctest
@@ -71,7 +83,8 @@ julia> IllustrisReader.default_particle_config()[:pos]
 "Coordinates"
 ```
 """
-function default_particle_config()
+function default_particle_config(kind::Symbol=:tng)
+    _check_kind(kind)
     c = PropertyConfig{String}()
     add_property!(c, "Coordinates", _POS, 1, :pos, :Coordinates, :POS)
     add_property!(c, "Density", _DENSITY, -3, :rho, :Density, :RHO)
@@ -103,7 +116,7 @@ function default_particle_config()
     add_property!(c, "BH_Mdot", _MDOT, :bhmd, :BH_Mdot, :BHMD)
     add_property!(c, "BH_Progs", _NONE, :bhpc, :BH_Progs, :BHPC)
     add_property!(c, "StellarHsml", _POS, 1, :hsml, :StellarHsml, :HSML)
-    add_property!(c, "GFM_Metals", _NONE, _ELEMENTS, :GFM_Metals, :zsfrac, :Metals, :ZsFrac)
+    add_property!(c, "GFM_Metals", _NONE, _elements(kind), :GFM_Metals, :zsfrac, :Metals, :ZsFrac)
     add_property!(c, "CenterOfMass", _POS, 1, :CenterOfMass, :com, :center_of_mass)
     add_property!(c, "ElectronAbundance", _NONE, :ElectronAbundance, :electron_abundance, :nefrac)
     add_property!(
@@ -235,7 +248,14 @@ function default_particle_config()
         :m_acc_wind,
     )
     add_property!(c, "BH_Density", _DENSITY, -3, :BH_Density, :rho_gas)
-    add_property!(c, "BH_HostHaloMass", _MASS, :BH_HostHaloMass, :HostHaloMass, :mtot_halo_bh)
+    add_property!(
+        c,
+        kind === :illustris ? "HostHaloMass" : "BH_HostHaloMass",
+        _MASS,
+        :BH_HostHaloMass,
+        :HostHaloMass,
+        :mtot_halo_bh,
+    )
     add_property!(c, "BH_Hsml", _POS, 1, :BH_Hsml, :bh_hsml, :hsml_bh)
     add_property!(c, "BH_MdotBondi", _MDOT, :BH_MdotBondi, :MdotBondi, :bh_mdot_bondi, :mdot_bondi)
     add_property!(
@@ -272,14 +292,21 @@ function default_particle_config()
         :bh_mpb_cum_energy_high,
         :mpb_cum_energy_high,
     )
+    if kind === :illustris
+        add_property!(c, "NumTracers", _NONE, :NumTracers, :num_tracers)
+        add_property!(c, "SmoothingLength", _POS, 1, :SmoothingLength, :smoothing_length)
+        add_property!(c, "Volume", (p -> 1 / p.h0^3, u"kpc^3"), 3, :Volume, :volume)
+        add_property!(c, "BH_Mass_bubbles", _MASS, :BH_Mass_bubbles, :bh_mass_bubbles)
+        add_property!(c, "BH_Mass_ini", _MASS, :BH_Mass_ini, :bh_mass_ini)
+    end
     return c
 end
 
 """
-    IllustrisReader.default_halo_config()
+    IllustrisReader.default_halo_config(kind::Symbol=:tng)
 
-Returns the default config of the halo properties, with their names in the files, units, and identifiers. It has
-the properties of all supported simulations, of which a simulation or snapshot can have only some.
+Returns the default config of the halo properties for the kind of simulation, `:tng`, `:illustris`, or `:zoom`, with
+their names in the files, units, and identifiers. A simulation or snapshot can have only some of the properties.
 
 # Examples
 ```jldoctest
@@ -287,7 +314,8 @@ julia> IllustrisReader.default_halo_config()[:m200_crit]
 "Group_M_Crit200"
 ```
 """
-function default_halo_config()
+function default_halo_config(kind::Symbol=:tng)
+    _check_kind(kind)
     c = PropertyConfig{String}()
     add_property!(c, "GroupFirstSub", _NONE, :fsub, :GroupFirstSub, :FirstSub, :FSUB)
     add_property!(c, "GroupLen", _NONE, :glen, :GroupLen, :GroupLength, :GLEN)
@@ -371,7 +399,7 @@ function default_halo_config()
         c,
         "GroupGasMetalFractions",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :GroupGasMetalFractions,
         :GasMetalFractions,
         :gas_metal_fractions,
@@ -386,13 +414,13 @@ function default_halo_config()
         :gas_metallicity,
         :gas_met,
     )
-    add_property!(c, "GroupLenType", _NONE, _TYPE_NAMES, :GroupLenType, :LenType, :glen_type)
-    add_property!(c, "GroupMassType", _MASS, _TYPE_NAMES, :GroupMassType, :MassType, :mtot_type)
+    add_property!(c, "GroupLenType", _NONE, _type_names(kind), :GroupLenType, :LenType, :glen_type)
+    add_property!(c, "GroupMassType", _MASS, _type_names(kind), :GroupMassType, :MassType, :mtot_type)
     add_property!(
         c,
         "GroupStarMetalFractions",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :GroupStarMetalFractions,
         :StarMetalFractions,
         :star_metal_fractions,
@@ -448,28 +476,28 @@ function default_halo_config()
     add_property!(c, "GroupOffsetType", _NONE, :GroupOffsetType, :OffsetType, :offset_type)
     add_property!(
         c,
-        "GroupTracerLengthType",
+        "TracerLengthType",
         _NONE,
-        :GroupTracerLengthType,
         :TracerLengthType,
+        :GroupTracerLengthType,
         :tracer_length_type,
     )
     add_property!(
         c,
-        "GroupTracerOffsetType",
+        "TracerOffsetType",
         _NONE,
-        :GroupTracerOffsetType,
         :TracerOffsetType,
+        :GroupTracerOffsetType,
         :tracer_offset_type,
     )
     return c
 end
 
 """
-    IllustrisReader.default_subhalo_config()
+    IllustrisReader.default_subhalo_config(kind::Symbol=:tng)
 
-Returns the default config of the subhalo properties, with their names in the files, units, and identifiers. It has
-the properties of all supported simulations, of which a simulation or snapshot can have only some.
+Returns the default config of the subhalo properties for the kind of simulation, `:tng`, `:illustris`, or `:zoom`, with
+their names in the files, units, and identifiers. A simulation or snapshot can have only some of the properties.
 
 # Examples
 ```jldoctest
@@ -477,7 +505,8 @@ julia> IllustrisReader.default_subhalo_config()[:vmax]
 "SubhaloVmax"
 ```
 """
-function default_subhalo_config()
+function default_subhalo_config(kind::Symbol=:tng)
+    _check_kind(kind)
     c = PropertyConfig{String}()
     add_property!(
         c,
@@ -493,7 +522,7 @@ function default_subhalo_config()
     add_property!(c, "SubhaloIDMostbound", _NONE, :mbid, :SubhaloIDMostbound, :IDMostbound, :MBID)
     add_property!(c, "SubhaloLen", _NONE, :slen, :SubhaloLen, :SubhaloLength, :SLEN)
     add_property!(c, "SubhaloMass", _MASS, :msub, :SubhaloMass, :Mass, :MSUB)
-    add_property!(c, "SubhaloMassType", _MASS, _TYPE_NAMES, :smst, :SubhaloMassType, :MassType, :SMST)
+    add_property!(c, "SubhaloMassType", _MASS, _type_names(kind), :smst, :SubhaloMassType, :MassType, :SMST)
     add_property!(c, "SubhaloParent", _NONE, :ssub, :SubhaloParent, :SSUB)
     add_property!(c, "SubhaloPos", _POS, 1, :pos, :SubhaloPos, :SubhaloPosition, :Position, :SPOS)
     add_property!(c, "SubhaloSFR", _SFR, :sfr, :SubhaloSFR, :SSFR, :SFR)
@@ -511,7 +540,7 @@ function default_subhalo_config()
         c,
         "SubhaloGasMetalFractions",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloGasMetalFractions,
         :GasMetalFractions,
         :gas_metal_fractions,
@@ -521,7 +550,7 @@ function default_subhalo_config()
         c,
         "SubhaloGasMetalFractionsHalfRad",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloGasMetalFractionsHalfRad,
         :GasMetalFractionsHalfRad,
         :gas_metal_fractions_rhalf,
@@ -531,7 +560,7 @@ function default_subhalo_config()
         c,
         "SubhaloGasMetalFractionsMaxRad",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloGasMetalFractionsMaxRad,
         :GasMetalFractionsMaxRad,
         :gas_metal_fractions_rmax,
@@ -541,7 +570,7 @@ function default_subhalo_config()
         c,
         "SubhaloGasMetalFractionsSfr",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloGasMetalFractionsSfr,
         :GasMetalFractionsSfr,
         :gas_metal_fractions_sfr,
@@ -551,7 +580,7 @@ function default_subhalo_config()
         c,
         "SubhaloGasMetalFractionsSfrWeighted",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloGasMetalFractionsSfrWeighted,
         :GasMetalFractionsSfrWeighted,
         :gas_metal_fractions_sfr_weighted,
@@ -608,19 +637,19 @@ function default_subhalo_config()
         "SubhaloHalfmassRadType",
         _POS,
         1,
-        _TYPE_NAMES,
+        _type_names(kind),
         :SubhaloHalfmassRadType,
         :HalfmassRadType,
         :halfmass_rad_type,
         :rhalf_type,
     )
-    add_property!(c, "SubhaloLenType", _NONE, _TYPE_NAMES, :SubhaloLenType, :LenType, :slen_type)
+    add_property!(c, "SubhaloLenType", _NONE, _type_names(kind), :SubhaloLenType, :LenType, :slen_type)
     add_property!(c, "SubhaloMassInHalfRad", _MASS, :SubhaloMassInHalfRad, :MassInHalfRad, :msub_rhalf)
     add_property!(
         c,
         "SubhaloMassInHalfRadType",
         _MASS,
-        _TYPE_NAMES,
+        _type_names(kind),
         :SubhaloMassInHalfRadType,
         :MassInHalfRadType,
         :msub_rhalf_type,
@@ -630,7 +659,7 @@ function default_subhalo_config()
         c,
         "SubhaloMassInMaxRadType",
         _MASS,
-        _TYPE_NAMES,
+        _type_names(kind),
         :SubhaloMassInMaxRadType,
         :MassInMaxRadType,
         :msub_rmax_type,
@@ -640,7 +669,7 @@ function default_subhalo_config()
         c,
         "SubhaloMassInRadType",
         _MASS,
-        _TYPE_NAMES,
+        _type_names(kind),
         :SubhaloMassInRadType,
         :MassInRadType,
         :msub_2rhalf_type,
@@ -652,7 +681,7 @@ function default_subhalo_config()
         c,
         "SubhaloStarMetalFractions",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloStarMetalFractions,
         :StarMetalFractions,
         :star_metal_fractions,
@@ -662,7 +691,7 @@ function default_subhalo_config()
         c,
         "SubhaloStarMetalFractionsHalfRad",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloStarMetalFractionsHalfRad,
         :StarMetalFractionsHalfRad,
         :star_metal_fractions_rhalf,
@@ -672,7 +701,7 @@ function default_subhalo_config()
         c,
         "SubhaloStarMetalFractionsMaxRad",
         _NONE,
-        _ELEMENTS,
+        _elements(kind),
         :SubhaloStarMetalFractionsMaxRad,
         :StarMetalFractionsMaxRad,
         :star_metal_fractions_rmax,
@@ -737,16 +766,32 @@ function default_subhalo_config()
     add_property!(c, "SubhaloWindMass", _MASS, :SubhaloWindMass, :WindMass, :wind_mass, :mwind)
     add_property!(
         c,
-        "SubhaloOrigHaloId",
+        "SubhaloOrigHaloID",
         _NONE,
-        :SubhaloOrigHaloId,
-        :OrigHaloId,
+        :SubhaloOrigHaloID,
+        :OrigHaloID,
         :orig_halo_id,
         :orig_id,
         :original_halo_id,
     )
     add_property!(c, "SubhaloOffsetType", _NONE, :SubhaloOffsetType, :OffsetType, :offset_type)
     add_property!(c, "SubhaloLengthType", _NONE, :SubhaloLengthType, :LengthType, :length_type)
+    add_property!(
+        c,
+        "TracerLengthType",
+        _NONE,
+        :TracerLengthType,
+        :SubhaloTracerLengthType,
+        :tracer_length_type,
+    )
+    add_property!(
+        c,
+        "TracerOffsetType",
+        _NONE,
+        :TracerOffsetType,
+        :SubhaloTracerOffsetType,
+        :tracer_offset_type,
+    )
     add_property!(c, "SubhaloVelDisp", _PHYSVEL, 1, :veldisp, :SubhaloVelDisp, :VelDisp)
     return c
 end

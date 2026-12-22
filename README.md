@@ -6,7 +6,7 @@
 [![Coverage](https://codecov.io/gh/lucasvalenzuela/IllustrisReader.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/lucasvalenzuela/IllustrisReader.jl)
 [![Aqua](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 
-IllustrisReader reads the output of the IllustrisTNG simulations into Julia, through the functions of
+IllustrisReader reads the output of the IllustrisTNG and Illustris simulations into Julia, through the functions of
 [CosmoReaderBase.jl](https://lucasvalenzuela.github.io/CosmoReaderBase.jl/stable/).
 
 ## Installation
@@ -32,7 +32,8 @@ directories, such as `TNG50-1`, are looked for in the directory given by the env
 `~/sims.TNG` if it is not set. The keyword argument `dir` gives the directory of a simulation directly. The functions of
 [CosmoReaderBase.jl](https://lucasvalenzuela.github.io/CosmoReaderBase.jl/stable/) then find the snapshots and read
 particles, halos, and merger trees. Values are returned in physical units (M☉, kpc, km/s, without factors of h)
-unless you pass `units=:comoving` or `units=:sim`.
+unless you pass `units=:comoving` or `units=:sim`. `TNGCluster` returns TNG-Cluster, and `Illustris` the original
+Illustris simulations, which are looked for in `ILLUSTRIS_DIR` or `~/sims.illustris`.
 ```julia
 using IllustrisReader
 

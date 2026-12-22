@@ -3,21 +3,23 @@ const _STARS = "PartType4"
 const _WIND = :wind
 
 """
-    IllustrisReaderConfig(; name, kwargs...)
+    IllustrisReaderConfig(; name, kind=:tng, kwargs...)
 
-Config of an IllustrisTNG simulation. A config belongs to the directory of the first simulation that uses it, since it
-holds the objects read from the files of the simulation.
+Config of an Illustris or IllustrisTNG simulation. A config belongs to the directory of the first simulation
+that uses it, since it holds the objects read from the files of the simulation.
 
 # Keyword arguments
 - `name`: name of the simulation
-- `particle_types::ParticleTypeConfig{String}=default_particle_types()`: the particle types, see
+- `kind::Symbol=:tng`: the kind of simulation, which sets the defaults of the following keyword arguments: `:tng` for
+  IllustrisTNG, `:illustris` for the original Illustris simulations, or `:zoom` for TNG-Cluster
+- `particle_types::ParticleTypeConfig{String}=default_particle_types(kind)`: the particle types, see
   [`default_particle_types`](@ref IllustrisReader.default_particle_types)
-- `particle_config::PropertyConfig{String}=default_particle_config()`: the particle properties, see
+- `particle_config::PropertyConfig{String}=default_particle_config(kind)`: the particle properties, see
   [`default_particle_config`](@ref IllustrisReader.default_particle_config). It has to include the positions `:pos`,
   whose units are also those of the box.
-- `halo_config::PropertyConfig{String}=default_halo_config()`: the halo properties, see
+- `halo_config::PropertyConfig{String}=default_halo_config(kind)`: the halo properties, see
   [`default_halo_config`](@ref IllustrisReader.default_halo_config)
-- `subhalo_config::PropertyConfig{String}=default_subhalo_config()`: the subhalo properties, see
+- `subhalo_config::PropertyConfig{String}=default_subhalo_config(kind)`: the subhalo properties, see
   [`default_subhalo_config`](@ref IllustrisReader.default_subhalo_config)
 
 The config holds copies of the configs it is given. To change it, change its fields, e.g., `config.particle_config`,
@@ -27,6 +29,16 @@ with `ConfigManager`.
 ```jldoctest
 julia> IllustrisReaderConfig(; name="TNG50-1")
 Config for TNG50-1
+
+julia> particle_types(IllustrisReaderConfig(; name="TNG-Cluster", kind=:zoom))
+7-element Vector{Symbol}:
+ :gas
+ :dm
+ :bound1
+ :tracers
+ :stars
+ :wind
+ :bh
 ```
 """
 struct IllustrisReaderConfig <: AbstractCosmoReaderConfig
@@ -39,11 +51,13 @@ struct IllustrisReaderConfig <: AbstractCosmoReaderConfig
 
     function IllustrisReaderConfig(;
         name,
-        particle_types::ParticleTypeConfig{String}=default_particle_types(),
-        particle_config::PropertyConfig{String}=default_particle_config(),
-        halo_config::PropertyConfig{String}=default_halo_config(),
-        subhalo_config::PropertyConfig{String}=default_subhalo_config(),
+        kind::Symbol=:tng,
+        particle_types::ParticleTypeConfig{String}=default_particle_types(kind),
+        particle_config::PropertyConfig{String}=default_particle_config(kind),
+        halo_config::PropertyConfig{String}=default_halo_config(kind),
+        subhalo_config::PropertyConfig{String}=default_subhalo_config(kind),
     )
+        _check_kind(kind)
         haskey(particle_config, :pos) || throw(
             ArgumentError(
                 "the particle config has to have the positions :pos, whose units are also those of the box",

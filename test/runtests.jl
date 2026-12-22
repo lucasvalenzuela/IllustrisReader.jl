@@ -27,6 +27,14 @@ const TNG_PARTICLE_FIELDS = split("""
     BirthPos BirthVel GFM_InitialMass GFM_StellarFormationTime GFM_StellarPhotometrics StellarHsml BH_BPressure
     BH_CumEgyInjection_QM BH_CumEgyInjection_RM BH_CumMassGrowth_QM BH_CumMassGrowth_RM BH_Density BH_HostHaloMass
     BH_Hsml BH_Mass BH_Mdot BH_MdotBondi BH_MdotEddington BH_Pressure BH_Progs BH_U Pressure TimeStep TimebinHydro""")
+# The fields of Illustris and TNG-Cluster that TNG50 does not have.
+const ILLUSTRIS_PARTICLE_FIELDS =
+    ["NumTracers", "SmoothingLength", "Volume", "BH_Mass_bubbles", "BH_Mass_ini", "HostHaloMass"]
+const CLUSTER_HALO_FIELDS = split("""
+    GroupContaminationFracByMass GroupContaminationFracByNumPart GroupOffsetType GroupOrigHaloID GroupPrimaryZoomTarget
+    TracerLengthType TracerOffsetType""")
+const CLUSTER_SUBHALO_FIELDS =
+    ["SubhaloOffsetType", "SubhaloOrigHaloID", "TracerLengthType", "TracerOffsetType"]
 const TNG_HALO_FIELDS = split("""
     GroupBHMass GroupBHMdot GroupCM GroupFirstSub GroupGasMetalFractions GroupGasMetallicity GroupLen GroupLenType
     GroupMass GroupMassType GroupNsubs GroupPos GroupSFR GroupStarMetalFractions GroupStarMetallicity GroupVel
@@ -73,6 +81,39 @@ end
             @test all(name -> c[Symbol(name)] == name, keys(c.props))
         end
 
+        for kind in (:illustris, :zoom)
+            configs = (
+                IR.default_particle_config(kind),
+                IR.default_halo_config(kind),
+                IR.default_subhalo_config(kind),
+            )
+            fields =
+                kind === :zoom ? (["AllowRefinement"], CLUSTER_HALO_FIELDS, CLUSTER_SUBHALO_FIELDS) :
+                (ILLUSTRIS_PARTICLE_FIELDS, String[], String[])
+            for (c, tngfields, newfields) in
+                zip(configs, (TNG_PARTICLE_FIELDS, TNG_HALO_FIELDS, TNG_SUBHALO_FIELDS), fields)
+                # Illustris has the mass of the halo of a black hole with another name
+                names = kind === :illustris ? setdiff(tngfields, ["BH_HostHaloMass"]) : tngfields
+                @test filter(field -> !ConfigManager.hasname(c, field), [names; newfields]) == []
+                @test all(name -> c[Symbol(name)] == name, keys(c.props))
+            end
+        end
+        illustris = IR.default_particle_config(:illustris)
+        @test illustris[:mtot_halo_bh] == illustris[:BH_HostHaloMass] == "HostHaloMass"
+        @test particles[:mtot_halo_bh] == particles[:HostHaloMass] == "BH_HostHaloMass"
+        @test illustris.rownames[:zsfrac] == particles.rownames[:zsfrac][1:9]
+        for (kind, name) in ((:tng, :none), (:illustris, :none), (:zoom, :bound1))
+            @test IR.default_halo_config(kind).rownames[:LenType][3] === name
+        end
+        for f in (
+            IR.default_particle_types,
+            IR.default_particle_config,
+            IR.default_halo_config,
+            IR.default_subhalo_config,
+        )
+            @test_throws "has to be :tng, :illustris, or :zoom, but is :other" f(:other)
+        end
+
         # the masses and radii of the halos have the identifiers of GadgetReader
         for (q, name) in ((:m, "M"), (:r, "R"))
             @test halos[Symbol(q, "200_crit")] == halos[Symbol(q, "cri")] == "Group_$(name)_Crit200"
@@ -87,6 +128,9 @@ end
         a = 1 / (1 + z)
         physical(c, prop) = conversion(c, prop; h0, z, units=:physical)
         @test physical(particles, :Coordinates) ≈ a / h0 * u"kpc"
+        @test physical(illustris, :SmoothingLength) ≈ a / h0 * u"kpc"
+        @test physical(illustris, :Volume) ≈ (a / h0 * u"kpc")^3
+        @test physical(illustris, :Volume) * physical(illustris, :Density) ≈ physical(illustris, :Masses)
         @test physical(particles, :Masses) ≈ 1e10 / h0 * u"Msun"
         @test physical(particles, :Velocities) ≈ sqrt(a) * u"km/s"
         # the scale factor at the formation of each star is not applied
@@ -146,13 +190,16 @@ end
             @test conversion(subhalos, prop; h0, z, units=:comoving) ≈ 1 / a * u"km/s"
         end
         @test physical(subhalos, :SubhaloSpin) ≈ 1 / h0 * u"kpc*km/s"
-        @test subhalos.units[:SubhaloOrigHaloId] == (nothing, nothing)
+        @test subhalos.units[:SubhaloOrigHaloID] == (nothing, nothing)
     end
 
     @testset "Config" begin
         types = IR.default_particle_types()
         config = IllustrisReaderConfig(; name="Box", particle_types=types)
         @test particle_types(config) == [:gas, :dm, :tracers, :stars, :wind, :bh]
+        zoomtypes = [:gas, :dm, :bound1, :tracers, :stars, :wind, :bh]
+        @test particle_types(IllustrisReaderConfig(; name="Box", kind=:zoom)) == zoomtypes
+        @test_throws "has to be :tng, :illustris, or :zoom" IllustrisReaderConfig(; name="Box", kind=:other)
         # the config holds a copy
         delete!(types, :bh)
         @test haskey(config.particle_types, :bh)
@@ -812,12 +859,86 @@ end
         end
     end
 
+    @testset "Kinds of simulations" begin
+        mocksim = mock_simulation()
+        @testset "Illustris" begin
+            dir = write_mockdata(realtempdir())
+            snapdir = joinpath(dir, "output", "snapdir_099")
+            for file in readdir(snapdir; join=true)
+                h5open(file, "r+") do f
+                    for name in intersect(("PartType0", "PartType4"), keys(f))
+                        metals = read(f["$name/GFM_Metals"])
+                        delete_object(f[name], "GFM_Metals")
+                        f["$name/GFM_Metals"] = metals[1:9, :]
+                    end
+                end
+            end
+            sim = IllustrisSimulation(dir; name="Illustris", kind=:illustris)
+            for type in (:gas, :stars)
+                metals = read_particles(get_snapshot(sim, 99), type, :zsfrac)[type].zsfrac
+                tngmetals = read_particles(get_snapshot(mocksim, 99), type, :zsfrac)[type].zsfrac
+                @test size(metals, 1) == 9
+                @test metals[:Fe, :] == tngmetals[:Fe, :]
+            end
+            sim = IllustrisSimulation(dir; name="Illustris")
+            @test_throws "GFM_Metals has 9 values" read_particles(get_snapshot(sim, 99), :gas, :zsfrac)
+        end
+
+        @testset "Zoom" begin
+            # the dark matter as the low-resolution type, whose masses are in the particle files
+            dir = write_mockdata(realtempdir())
+            swap(vals) = selectdim(vals, 1, [1, 3, 2, 4, 5, 6])
+            function swap!(g, name)
+                vals = collect(swap(read(g[name])))
+                delete_object(g, name)
+                g[name] = vals
+            end
+            for file in readdir(joinpath(dir, "output", "snapdir_099"); join=true)
+                h5open(file, "r+") do f
+                    h = attributes(f["Header"])
+                    for name in ("NumPart_ThisFile", "NumPart_Total")
+                        vals = collect(swap(read(h[name])))
+                        delete_attribute(f["Header"], name)
+                        h[name] = vals
+                    end
+                    foreach(name -> f["PartType2/$name"] = read(f["PartType1/$name"]), keys(f["PartType1"]))
+                    delete_object(f, "PartType1")
+                    f["PartType2/Masses"] = Float32.(read(f["PartType2/ParticleIDs"]))
+                end
+            end
+            for file in readdir(joinpath(dir, "output", "groups_099"); join=true)
+                h5open(file, "r+") do f
+                    "GroupLenType" in keys(f["Group"]) && swap!(f["Group"], "GroupLenType")
+                    "SubhaloLenType" in keys(f["Subhalo"]) && swap!(f["Subhalo"], "SubhaloLenType")
+                end
+            end
+            h5open(joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5"), "r+") do f
+                foreach(name -> swap!(f[name], "SnapByType"), ("FileOffsets", "Group", "Subhalo"))
+            end
+
+            sim = IllustrisSimulation(dir; name="Zoom", kind=:zoom)
+            s, mocks = get_snapshot(sim, 99), get_snapshot(mocksim, 99)
+            pc = read_particles(s, [:bound1 => [:id, :pos, :mass]]; units=:sim)
+            dm = read_particles(mocks, [:dm => [:id, :pos]]; units=:sim).dm
+            @test pc.bound1.id == dm.id && pc.bound1.pos == dm.pos
+            @test pc.bound1.mass == dm.id
+            for (h, mockh) in ((Halo(s, 1), Halo(mocks, 1)), (Subhalo(s, 3), Subhalo(mocks, 3)))
+                @test read_particles!(h, [:bound1 => [:id]]).bound1.id ==
+                      read_particles!(mockh, [:dm => [:id]]).dm.id
+                @test read_particle_ids(h) == read_particle_ids(mockh)
+            end
+            @test read_prop(Halo(s, 0), :LenType)[:bound1] == 30
+            @test !haskey(read_particles(s; files=1), :none) && haskey(read_particles(s), :bound1)
+            @test_throws "the particle type :bound1 is not in the config" read_particles(mocks, :bound1, :id)
+        end
+    end
+
     @testset "Merger trees" begin
         sim = mock_simulation()
         h0 = MOCK_H0
         s98, s99 = get_snapshot(sim, 98), get_snapshot(sim, 99)
 
-        @testset "$type" for type in (:sublink, :lhalotree)
+        @testset "$type" for type in (:sublink, :sublink_gal, :lhalotree)
             @test has_tree(sim; type)
             tree = get_tree(sim; type)
             @test get_tree(sim; type) === tree
@@ -830,7 +951,7 @@ end
             @test newtree == tree && hash(newtree) == hash(tree)
             newnode = get_tree_node(newtree, Subhalo(s99, 0))
             @test newnode == node && hash(newnode) == hash(node)
-            @test get_tree(sim; type=:sublink) != get_tree(sim; type=:lhalotree)
+            @test allunique(get_tree(sim; type) for type in (:sublink, :sublink_gal, :lhalotree))
             @test get_tree(mock_simulation(); type) != tree
             @test sprint(show, node) == "Node of subhalo 0 of snapshot 99 in the $(sprint(show, tree))"
 
@@ -1048,12 +1169,32 @@ end
             )
         end
 
+        @testset "SubLink_gal" begin
+            @test sprint(show, get_tree(sim; type=:sublink_gal)) == "SubLink_gal merger tree of Box"
+            subhalo = Subhalo(s99, 0)
+            tree, galtree = (read_tree(subhalo, [:vmax]; type) for type in (:sublink, :sublink_gal))
+            @test galtree.vmax == tree.vmax && galtree.descendant == tree.descendant
+            # a subhalo without stars, which is only in the other trees
+            dir = write_mockdata(realtempdir())
+            offsets = joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5")
+            h5open(f -> f["Subhalo/SubLink_gal/RowNum"][3] = -1, offsets, "r+")
+            subhalo = Subhalo(get_snapshot(IllustrisSimulation(dir; name="Box"), 99), 2)
+            @test isnothing(first_progenitor(subhalo))
+            @test_throws "the subhalo 2 of Snapshot 99 of Box is not in the SubLink_gal" first_progenitor(
+                subhalo;
+                type=:sublink_gal,
+            )
+        end
+
         @testset "Missing or inconsistent files" begin
             dir = write_mockdata(realtempdir())
             trees = joinpath(dir, "postprocessing", "trees")
             box = IllustrisSimulation(dir; name="Box")
             subhalo = Subhalo(get_snapshot(box, 99), 0)
-            @test_throws "has to be :sublink or :lhalotree, but is :other" get_tree(box; type=:other)
+            @test_throws "has to be :sublink, :sublink_gal, or :lhalotree, but is :other" get_tree(
+                box;
+                type=:other,
+            )
             offsets = joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5")
             h5open(f -> f["Subhalo/SubLink/RowNum"][1] = 1, offsets, "r+")
             @test_throws "the offsets of the subhalo 0 of Snapshot 99 of Box are those of the" get_tree_node(
@@ -1137,6 +1278,23 @@ end
         # the same directory with a trailing slash, as a relative path, and as a symbolic link
         for dir in (joinpath(MOCKDIR, ""), relpath(MOCKDIR), joinpath(tngdir, "TNG50-1"))
             @test TNG50(2; dir) === TNG50(2; dir=MOCKDIR)
+        end
+
+        for name in ("Illustris-1", "Illustris-3-Dark", "TNG-Cluster")
+            symlink(MOCKDIR, joinpath(tngdir, name))
+        end
+        withenv("ILLUSTRIS_DIR" => tngdir, "TNG_DIR" => tngdir) do
+            @test IR.get_illustris_dir() == tngdir
+            @test CRB.get_name(Illustris()) == "Illustris-1"
+            @test CRB.get_name(Illustris(3, :dm)) == "Illustris-3-Dark"
+            @test haskey(CRB.get_config(Illustris()).particle_config, :Volume)
+            @test CRB.get_name(TNGCluster()) == "TNG-Cluster"
+            @test TNGCluster() === TNGCluster(; dir=MOCKDIR)
+            @test :bound1 in particle_types(TNGCluster())
+        end
+        @test_throws "resolution level of Illustris has to be between 1 and 3" Illustris(4)
+        withenv("ILLUSTRIS_DIR" => "/path/to/nowhere") do
+            @test_throws "ILLUSTRIS_DIR is \"/path/to/nowhere\"" Illustris()
         end
         @test_throws "resolution level of TNG100 has to be between 1 and 3" TNG100(4)
         @test_throws "has to be :bao or :dm" TNG50(1, :gas)

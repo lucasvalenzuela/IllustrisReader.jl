@@ -14,13 +14,13 @@ using PrecompileTools: @compile_workload, @setup_workload
 @reexport using Unitful, UnitfulAstro
 
 export IllustrisSimulation, IllustrisReaderConfig, IllustrisSnapshot
-export TNG50, TNG100, TNG300
+export TNG50, TNG100, TNG300, TNGCluster, Illustris
 export has_snapdata, has_subdata
 
 export ConfigManager
 
 public default_particle_types, default_particle_config, default_halo_config, default_subhalo_config
-public get_tng_dir, clear_cache!, clear_runs!
+public get_tng_dir, get_illustris_dir, clear_cache!, clear_runs!
 public IllustrisMergerTree, IllustrisMergerTreeNode
 
 include("cache.jl")

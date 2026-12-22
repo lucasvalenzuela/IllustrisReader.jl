@@ -322,6 +322,19 @@ function write_mocktrees(dir, files)
     return dir
 end
 
+# Writes a copy of the SubLink tree as SubLink_gal.
+function _write_sublink_gal(dir)
+    trees = joinpath(dir, "postprocessing", "trees")
+    cp(joinpath(trees, "SubLink"), joinpath(trees, "SubLink_gal"))
+    for snap in (98, 99)
+        h5open(joinpath(dir, "postprocessing", "offsets", "offsets_0$snap.hdf5"), "r+") do f
+            f["FileOffsets/SubLink_gal"] = read(f["FileOffsets/SubLink"])
+            f["Subhalo/SubLink_gal/RowNum"] = read(f["Subhalo/SubLink/RowNum"])
+        end
+    end
+    return dir
+end
+
 # Writes the simulation to `dir`, where snapshot 97 has no particle files and no halos, and returns `dir`.
 function write_mockdata(dir)
     for (id, z) in MOCK_REDSHIFTS
@@ -329,5 +342,5 @@ function write_mockdata(dir)
         id == 97 || _write_snapshot(dir, id, z)
     end
     write_mocktrees(dir, MOCK_TREES)
-    return dir
+    return _write_sublink_gal(dir)
 end

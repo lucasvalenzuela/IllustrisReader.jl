@@ -54,9 +54,14 @@ using IllustrisReader
 sim = TNG50(1)         # TNG50-1
 sim = TNG100(3, :dm)   # TNG100-3-Dark
 ```
+[`TNGCluster()`](@ref TNGCluster) returns TNG-Cluster, and [`Illustris`](@ref) the original Illustris simulations, e.g.,
+`Illustris(3, :dm)` for Illustris-3-Dark.
+
 The directory of a simulation has its name, e.g., `TNG50-1` or `TNG100-3-Dark`, and is looked for
 - in the directory given by the environment variable `TNG_DIR`, if it is set, which has to exist;
 - otherwise in `~/sims.TNG`.
+
+For the original Illustris simulations, these are `ILLUSTRIS_DIR` and `~/sims.illustris`.
 
 The keyword argument `dir` gives the directory of the simulation itself, e.g.,
 `TNG50(1; dir="path/to/TNG50-1")`. These functions create a simulation once for each directory and return the same
@@ -66,6 +71,11 @@ simulation when they are called again.
 passed to [`IllustrisReaderConfig`](@ref), e.g., to change the configs (see [Adapting the config](@ref)):
 ```julia
 sim = IllustrisSimulation("path/to/simulation"; name="Box")
+```
+The files of the original Illustris simulations and of TNG-Cluster differ from the ones of the other simulations in some
+fields and particle types. Their configs are the defaults of the keyword arguments `kind=:illustris` and `kind=:zoom`:
+```julia
+sim = IllustrisSimulation("path/to/Illustris-1"; kind=:illustris)
 ```
 The keyword argument `name` is used when printing and defaults to the name of the directory. The simulation stores the
 absolute path of the directory, with symbolic links resolved.
@@ -81,6 +91,7 @@ are:
 | `output/groups_099/fof_subhalo_tab_099.0.hdf5`, …                 | halos and subhalos                                          |
 | `postprocessing/offsets/offsets_099.hdf5`                         | particles of a halo or subhalo, merger trees                |
 | `postprocessing/trees/SubLink/tree_extended.0.hdf5`, …            | SubLink merger tree                                         |
+| `postprocessing/trees/SubLink_gal/tree_extended.0.hdf5`, …        | SubLink_gal merger tree                                     |
 | `postprocessing/trees/LHaloTree/trees_sf1_099.0.hdf5`, …          | LHaloTree merger tree                                       |
 
 Only the directory `output` has to exist to create a simulation. Reading data whose files are missing throws an error.
@@ -116,7 +127,7 @@ julia> get_snapshotid.(snapshots(sim; forcesnap=true))
 ## Reading particles
 
 The particle types are `:gas` (type 0 in the files), `:dm` (1), `:tracers` (3), `:stars` and `:wind` (both 4), and `:bh`
-(5).
+(5). TNG-Cluster also has `:bound1` (2), see [TNG-Cluster](@ref).
 
 The files store the wind particles, gas in the wind phase, together with the stars as type 4. IllustrisReader separates
 them by the field `GFM_StellarFormationTime`, which is at most 0 for wind particles: `:stars` has only the stars, and
@@ -202,6 +213,28 @@ The files have no spatial index, so this reads the positions of all particles of
 the volume. For the large simulations, this takes much longer than reading the particles of a halo.
 
 
+### TNG-Cluster
+
+TNG-Cluster consists of zoom-in simulations of 352 galaxy clusters, which are combined in one box. The low-resolution
+dark matter outside of the high-resolution regions has the particle type `:bound1`, as the type 2 in GadgetReader. Only
+the high-resolution regions around the clusters can be analyzed, not all halos or the whole box. The halos that the
+simulations are centered on have a positive `:zoom_target`:
+```julia
+sim = TNGCluster()
+snapshot = get_snapshot(sim, 99)
+halos = read_halos(snapshot, [:zoom_target, :m200_crit, :cont_frac_num])
+targets = halos.id[halos.zoom_target .> 0]
+```
+`:cont_frac_num` and `:cont_frac_mass` give the number and mass of the low-resolution particles of a halo relative to the
+high-resolution ones.
+
+The particles of the zoom-in simulation with the 0-based number `i` are in two files, `i` with the particles in halos and
+`i + 352` with all others:
+```julia
+read_particles(snapshot, [:gas => [:pos, :mass]]; files=[i, i + 352])
+```
+
+
 ## Halos and subhalos
 
 The halos of a snapshot are the friends-of-friends groups in its group catalog, and the subhalos are the gravitationally
@@ -246,7 +279,7 @@ this.
 
 [`get_tree(sim)`](@ref CosmoReaderBase.get_tree(::IllustrisSimulation)) returns the SubLink merger tree, and
 `get_tree(sim; type=:lhalotree)` the LHaloTree merger tree. The functions that traverse the trees take subhalos and
-halos, and use the SubLink tree unless they are given `type=:lhalotree`:
+halos, and use the SubLink tree unless they are given `type`:
 ```jldoctest guide
 julia> subhalo = Subhalo(snapshot, 0);
 
@@ -259,6 +292,10 @@ Subhalo 0 at z = 1.0 in Box
 julia> descendant(progenitor) == subhalo
 true
 ```
+The simulations with baryons also have a version of SubLink that follows the stars and star-forming gas of the subhalos
+instead of their dark matter, `type=:sublink_gal`. Its files are not part of the public data release, and subhalos without
+stars and star-forming gas are not in this tree.
+
 All functions that traverse the trees are introduced in the
 [Quick Start](@extref CosmoReaderBase Working-with-Merger-Trees) of CosmoReaderBase.
 
@@ -319,6 +356,7 @@ The conversions of some properties need a remark:
 - `BirthVel` is the peculiar velocity of a star at its formation times the scale factor at that time. It is returned as
   stored in the files, in km/s, since the scale factor differs between the stars. Divide by the scale factors for the
   peculiar velocities: `stars[:BirthVel] ./ stars[:a_form]'`.
+- `:Volume` of the gas in the original Illustris simulations is in kpc³.
 - `TimeStep` is returned as stored in the files, since its units are not documented.
 - `GFM_StellarFormationTime` is the scale factor at which a star formed.
 
@@ -337,7 +375,7 @@ reading functions. All identifiers of a field read the same data. Each field has
 - a lowercase identifier, e.g., `:pos`;
 - where they exist, further aliases, such as the block name in the output of Gadget, e.g., `:POS`.
 
-The tables below list the fields of the default configs with their identifiers, their physical units, and the row
+The tables below list the fields of the default configs of IllustrisTNG with their identifiers, their physical units, and the row
 names of fields with several values per particle or halo. A simulation or snapshot can have only some of the fields.
 [`particle_properties(snapshot)`](@extref CosmoReaderBase.particle_properties),
 [`halo_properties(snapshot)`](@extref CosmoReaderBase.halo_properties), and
@@ -360,6 +398,9 @@ end
 
 config = IllustrisReaderConfig(; name="Box")
 ```
+
+The original Illustris simulations also have the particle properties `:NumTracers`, `:SmoothingLength`, `:Volume`,
+`:BH_Mass_ini`, and `:BH_Mass_bubbles`, and their mass fractions of the elements do not have the row `:Ej`.
 
 ### Particles
 ```@example tables

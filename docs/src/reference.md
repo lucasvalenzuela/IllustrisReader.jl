@@ -10,10 +10,13 @@ CurrentModule = IllustrisReader
 TNG50
 TNG100
 TNG300
+TNGCluster
+Illustris
 IllustrisSimulation
 IllustrisReaderConfig
 Cosmology.cosmology(::IllustrisSimulation)
 IllustrisReader.get_tng_dir
+IllustrisReader.get_illustris_dir
 IllustrisReader.clear_cache!
 IllustrisReader.clear_runs!
 ```

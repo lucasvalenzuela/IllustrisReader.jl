@@ -212,7 +212,15 @@ end
 
 function _with_rownames(val, c::PropertyConfig, prop)
     rownames = get(c.rownames, prop, nothing)
-    return isnothing(rownames) ? val : NamedRowArray(val, rownames)
+    isnothing(rownames) && return val
+    size(val, 1) == length(rownames) || throw(
+        DimensionMismatch(
+            "the field $(c[prop]) has $(size(val, 1)) values for each particle or halo, but the config of the " *
+            "simulation has $(length(rownames)) row names for them; an original Illustris simulation needs the " *
+            "keyword argument kind=:illustris",
+        ),
+    )
+    return NamedRowArray(val, rownames)
 end
 
 function CosmoReaderBase.convert_halo_prop(

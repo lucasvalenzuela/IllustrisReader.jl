@@ -35,6 +35,12 @@ const _SUBLINK = TreeFormat(
     "SubfindID",
     Dict{String,String}(),
 )
+# The merger trees that follow the stars and star-forming gas of the subhalos, in the format of SubLink.
+const _SUBLINK_GAL = TreeFormat(
+    :sublink_gal,
+    "SubLink_gal",
+    ntuple(i -> getfield(_SUBLINK, i + 2), fieldcount(TreeFormat) - 2)...,
+)
 const _LHALOTREE = TreeFormat(
     :lhalotree,
     "LHaloTree",
@@ -48,7 +54,7 @@ const _LHALOTREE = TreeFormat(
     "SubhaloNumber",
     Dict("SubhaloVmax" => "SubhaloVMax", "SubhaloIDMostbound" => "SubhaloIDMostBound"),
 )
-const _TREE_FORMATS = (_SUBLINK, _LHALOTREE)
+const _TREE_FORMATS = (_SUBLINK, _SUBLINK_GAL, _LHALOTREE)
 
 # The links, snapshot IDs, and subhalo IDs of consecutive rows. The links are the 1-based rows of the linked nodes, or 0
 # for none.
@@ -150,7 +156,11 @@ function _tree_format(type)
     for format in _TREE_FORMATS
         format.type === type && return format
     end
-    throw(ArgumentError("the type of the merger tree has to be :sublink or :lhalotree, but is $(repr(type))"))
+    throw(
+        ArgumentError(
+            "the type of the merger tree has to be :sublink, :sublink_gal, or :lhalotree, but is $(repr(type))",
+        ),
+    )
 end
 
 _tree_dir(sim::IllustrisSimulation, format::TreeFormat) =
@@ -179,7 +189,8 @@ end
 """
     CosmoReaderBase.has_tree(sim::IllustrisSimulation; type=:sublink) -> Bool
 
-Returns whether the simulation has the files of the merger tree of the given type, `:sublink` or `:lhalotree`.
+Returns whether the simulation has the files of the merger tree of the given type, `:sublink`,
+`:sublink_gal`, or `:lhalotree`.
 
 # Examples
 ```jldoctest
@@ -193,8 +204,12 @@ CosmoReaderBase.has_tree(sim::IllustrisSimulation; type::Symbol=:sublink) =
 """
     CosmoReaderBase.get_tree(sim::IllustrisSimulation; type=:sublink) -> IllustrisReader.IllustrisMergerTree
 
-Returns the merger tree of the simulation of the given type, `:sublink` or `:lhalotree`. The functions that use the
-merger tree of a halo, such as `first_progenitor`, also have the keyword argument `type`.
+Returns the merger tree of the simulation of the given type: `:sublink`, which follows the dark matter of the subhalos,
+`:sublink_gal`, the version of SubLink that follows their stars and star-forming gas, or `:lhalotree`. The functions that
+use the merger tree of a halo, such as `first_progenitor`, also have the keyword argument `type`.
+
+The files of `:sublink_gal` are not part of the public data release. Its tree has only subhalos with stars or
+star-forming gas, and the following descriptions of SubLink also apply to it.
 
 The nodes have the properties of the subhalos and halos in the group catalogs that the files of the tree include. A name
 that both have, e.g., `:pos`, is the property of the subhalo, and the one of the halo is given by the name of its field,
@@ -649,7 +664,7 @@ function _read_relations(g, format::TreeFormat, relations, range)
     isempty(relations) && return ()
     # the IDs of the nodes in a tree increase by 1 from row to row
     rootid = Int(_tree_dataset(g, "SubhaloID")[first(range)])
-    descendants = _descendant_indices(_read_ints(_tree_dataset(g, format.descendant), range), rootid)
+    descendants = _descendant_indices(_read_ints(_tree_dataset(g, format.descendant), range), rootid, format)
     relations == (:descendant,) && return (descendants,)
     first_progenitors, next_progenitors = _progenitor_indices(descendants)
     return map(relations) do relation
@@ -658,14 +673,15 @@ function _read_relations(g, format::TreeFormat, relations, range)
     end
 end
 
-function _descendant_indices(ids, rootid)
+function _descendant_indices(ids, rootid, format)
     inds = zeros(Int32, length(ids))
     # the first node is the last descendant
     for i in 2:length(ids)
         ind = ids[i] - rootid + 1
         1 <= ind < i || throw(
             ArgumentError(
-                "the descendant of the node $(rootid + i - 1) in SubLink is not a node before it in its tree",
+                "the descendant of the node $(rootid + i - 1) in $(format.name) is not a node before it in its " *
+                "tree",
             ),
         )
         inds[i] = ind
