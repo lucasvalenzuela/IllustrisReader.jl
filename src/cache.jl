@@ -77,6 +77,13 @@ struct SnapshotParams
     time::Float64
 end
 
+# The 0-based IDs of the first halo and subhalo in each file of the group catalog of a snapshot, followed by the total
+# number.
+struct CatalogStarts
+    halos::Vector{Int}
+    subhalos::Vector{Int}
+end
+
 # The objects of a simulation that are read once and kept in memory. Several tasks can use the cache at the same time:
 # each object is read by the first task that needs it, and objects of different keys are read in parallel. A cache
 # belongs to the directory `dir` of the first simulation that uses it.
@@ -86,6 +93,7 @@ mutable struct IllustrisCache
     const snapshotids::CacheDict{Nothing,Vector{Int}}
     const snapshots::CacheDict{Int,Any}
     const params::CacheDict{Int,SnapshotParams}
+    const catalogs::CacheDict{Int,CatalogStarts}
 end
 
 IllustrisCache() = IllustrisCache(
@@ -94,6 +102,7 @@ IllustrisCache() = IllustrisCache(
     CacheDict{Nothing,Vector{Int}}(),
     CacheDict{Int,Any}(),
     CacheDict{Int,SnapshotParams}(),
+    CacheDict{Int,CatalogStarts}(),
 )
 
 Base.show(io::IO, ::IllustrisCache) = print(io, "IllustrisCache()")
@@ -102,5 +111,6 @@ function _clear!(cache::IllustrisCache)
     empty!(cache.snapshotids)
     empty!(cache.snapshots)
     empty!(cache.params)
+    empty!(cache.catalogs)
     return cache
 end

@@ -8,6 +8,7 @@ using CosmoReaderBase.ConfigManager
 @reexport using CosmoParticles
 using Cosmology: Cosmology, cosmology
 using HDF5: HDF5, attributes, h5open
+using NamedRowArrays: NamedRowArray
 @reexport using Unitful, UnitfulAstro
 
 export IllustrisSimulation, IllustrisReaderConfig, IllustrisSnapshot
@@ -24,6 +25,7 @@ include("defaults.jl")
 include("config.jl")
 include("simulation.jl")
 include("snapshot.jl")
+include("halos.jl")
 include("runs.jl")
 
 end

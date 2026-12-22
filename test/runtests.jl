@@ -1,5 +1,6 @@
 using IllustrisReader
 using Test
+using HDF5: h5open
 using Aqua
 using ExplicitImports
 using JET
@@ -271,6 +272,163 @@ end
         @test isempty(snapshots(sim))
         @test IR.clear_cache!(sim) === sim
         @test nsnapshots(sim) == 3
+    end
+
+    @testset "Halos and subhalos" begin
+        sim = mock_simulation()
+        h0 = MOCK_H0
+        s = get_snapshot(sim, 98) # z = 1
+        types = ((Halo, read_halos, MOCK_HALOS), (Subhalo, read_subhalos, MOCK_SUBHALOS))
+
+        @testset "Reading all or by ID: $H" for (H, read_all, data) in types
+            c = CRB.get_config(sim)
+            fields = collect(keys(data))
+            props = Symbol.(fields)
+            n = length(first(values(filter(p -> ndims(p.second) == 1, data))))
+            for ids in (nothing, [n - 1, 0], [1, n - 1, 1, 0], [1], Int32[0], 0:(n - 1), Int[])
+                args = isnothing(ids) ? () : (ids,)
+                hs = read_all(s, props, args...; units=:sim)
+                inds = something(ids, 0:(n - 1)) .+ 1
+                @test hs.id == inds .- 1
+                @test hs.id isa Vector{Int}
+                for (prop, field) in zip(props, fields)
+                    vals = data[field]
+                    expected = ndims(vals) == 1 ? vals[inds] : vals[:, inds]
+                    @test hs[prop] == expected
+                    @test eltype(hs[prop]) == eltype(vals)
+                end
+            end
+            # single halos have the same values in all units
+            for units in (:sim, :comoving, :physical), unitful in (false, true)
+                hs = read_all(s, props; units, unitful)
+                for (k, h) in enumerate(hs), prop in props
+                    @test h isa H
+                    val = hs[prop]
+                    @test read_prop(h, prop; units, unitful) ≈ (ndims(val) == 1 ? val[k] : val[:, k])
+                end
+            end
+            @test read_all(s, Symbol[]).id == 0:(n - 1)
+            @test read_all(s, [:id], [1]).id == [1]
+        end
+
+        @testset "Units and names" begin
+            a = 1 / 2
+            halos = read_halos(s, [:pos, :GroupPos, :m200_crit, :vel, :nsub, :GroupLenType])
+            @test halos.pos ≈ MOCK_HALOS["GroupPos"] .* a ./ h0
+            @test halos.GroupPos === halos.pos
+            @test halos.m200_crit ≈ MOCK_HALOS["Group_M_Crit200"] .* 1e10 ./ h0
+            @test halos.vel ≈ MOCK_HALOS["GroupVel"] ./ a
+            @test eltype(halos.nsub) == Int32
+            @test halos.GroupLenType[:stars, :] == [9, 5, 0]
+            @test read_prop(Halo(s, 1), :GroupLenType)[:dm] == 15
+            @test read_halos(s, :pos; units=:comoving).pos ≈ MOCK_HALOS["GroupPos"] ./ h0
+            @test read_prop(Subhalo(s, 3), :SubhaloVmax; unitful=true) ≈ 150u"km/s"
+        end
+
+        @testset "Relations" begin
+            haloids(halos) = CRB.get_id.(halos)
+            @test haloids(get_subhalos(Halo(s, 0))) == 0:2
+            @test haloids(get_subhalos(Halo(s, 1))) == 3:4
+            @test isempty(get_subhalos(Halo(s, 2)))
+            @test get_subhalos(Halo(s, 2)) isa Vector{<:Subhalo}
+            @test get_main_subhalo(Halo(s, 1)) == Subhalo(s, 3)
+            @test isnothing(get_main_subhalo(Halo(s, 2)))
+            @test [CRB.get_id(get_halo(Subhalo(s, id))) for id in 0:4] == [0, 0, 0, 1, 1]
+            @test isnothing(get_parent_subhalo(Subhalo(s, 0)))
+            @test get_parent_subhalo(Subhalo(s, 2)) == Subhalo(s, 1)
+            @test isnothing(get_parent_subhalo(Subhalo(s, 3)))
+            @test get_parent_subhalo(Subhalo(s, 4)) == Subhalo(s, 3)
+            @test is_main_subhalo(Subhalo(s, 3))
+            @test !is_main_subhalo(Subhalo(s, 4))
+        end
+
+        @testset "Available properties" begin
+            @test has_prop(Halo(s, 1), :mtot)
+            @test !has_prop(Halo(s, 1), :sfr) # not in the files
+            @test !has_prop(Halo(s, 1), :unknown)
+            @test has_prop(Subhalo(s, 4), :SubhaloMass)
+            @test_throws "halos in the group catalog of Snapshot 98 of Box do not have the field GroupSFR" read_halos(
+                s,
+                [:sfr],
+            )
+            @test_throws "do not have the field GroupSFR" read_prop(Halo(s, 1), :sfr)
+            @test_throws ":unknown is not in the config" read_subhalos(s, [:unknown])
+            @test_throws ":unknown is not in the config" read_prop(Halo(s, 1), :unknown)
+        end
+
+        @testset "IDs that do not exist" begin
+            for id in (-1, 3)
+                @test_throws "the halo ID $id is outside of the IDs 0:2" read_halos(s, [:pos], [0, id])
+                @test_throws "the halo ID $id is outside of the IDs 0:2" read_prop(Halo(s, id), :pos)
+                @test_throws "the halo ID $id is outside of the IDs 0:2" has_prop(Halo(s, id), :pos)
+            end
+            @test_throws "the subhalo ID 5 is outside of the IDs 0:4" get_halo(Subhalo(s, 5))
+            @test_throws "has to be an integer" read_halos(s, [:pos], [1.0])
+        end
+
+        @testset "Snapshot without halos" begin
+            empty = get_snapshot(sim, 97)
+            halos = read_halos(empty, [:pos, :GroupLenType, :mtot])
+            @test iszero(length(halos))
+            @test halos.id == Int[]
+            @test size(halos.pos) == (3, 0)
+            @test size(halos.GroupLenType) == (6, 0)
+            @test halos.mtot isa Vector{Float32}
+            @test iszero(length(read_subhalos(empty, [:SubhaloPos], Int[])))
+        end
+
+        @testset "Offsets file" begin
+            dir = write_mockdata(realtempdir())
+            offsets(id) = joinpath(dir, "postprocessing", "offsets", "offsets_0$id.hdf5")
+            # the headers of the group catalog are read without the offsets file
+            rm(offsets(98))
+            # the wrong number of files, and wrong offsets
+            h5open(offsets(99), "w") do f
+                f["FileOffsets/Group"] = [0, 1]
+                f["FileOffsets/Subhalo"] = [0, 2, 5]
+            end
+            h5open(offsets(97), "w") do f
+                f["FileOffsets/Group"] = [0, 1, 1]
+                f["FileOffsets/Subhalo"] = [0, 2, 5]
+            end
+            sim = IllustrisSimulation(dir; name="Box")
+            s98 = get_snapshot(sim, 98)
+            starts = IR._catalog_starts(s98)
+            @test starts.halos == [0, 1, 1, 3]
+            @test starts.subhalos == [0, 2, 5, 5]
+            @test read_halos(s98, [:pos]).pos == read_halos(s, [:pos]).pos
+            @test_throws "are for 2 files, but the group catalog has 3" read_halos(
+                get_last_snapshot(sim),
+                [:pos],
+            )
+            @test_throws "do not match its 0 halos" read_halos(get_snapshot(sim, 97), [:pos])
+            # offsets that do not match the numbers of halos in the files
+            h5open(offsets(99), "w") do f
+                f["FileOffsets/Group"] = [0, 2, 2]
+                f["FileOffsets/Subhalo"] = [0, 2, 5]
+            end
+            IR.clear_cache!(sim)
+            @test_throws "the field GroupPos has 1 instead of 2 halos in the file" read_halos(
+                get_last_snapshot(sim),
+                [:pos],
+            )
+        end
+
+        @testset "Snapshot without group catalog" begin
+            dir = write_mockdata(realtempdir())
+            rm(joinpath(dir, "output", "groups_099"); recursive=true)
+            snap = get_last_snapshot(IllustrisSimulation(dir; name="Box"))
+            @test_throws "Snapshot 99 of Box has no group catalog" read_halos(snap, [:pos])
+            @test_throws "Snapshot 99 of Box has no group catalog" read_prop(Halo(snap, 0), :pos)
+        end
+
+        @testset "Simulation without halos" begin
+            dir = write_mockdata(realtempdir())
+            foreach(id -> rm(joinpath(dir, "output", "groups_0$id"); recursive=true), 98:99)
+            snap = get_snapshot(IllustrisSimulation(dir; name="Box"), 97)
+            @test isempty(read_halos(snap, [:id]).id)
+            @test_throws "there are no halos from which to get the types" read_halos(snap, [:pos])
+        end
     end
 
     @testset "Runs" begin
