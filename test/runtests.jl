@@ -128,6 +128,10 @@ end
             @test particles.units[prop][2] == u"Msun*(km/s)^2"
         end
         @test particles.units[:BH_Pressure][2] == particles.units[:BH_BPressure][2]
+        # the magnetic pressure in CGS units is B^2 / 8π, and the files have MagneticField^2 / 8π
+        @test ustrip(u"erg/cm^3", physical(particles, :BH_BPressure)) ≈
+              ustrip(u"Gauss", physical(particles, :MagneticField))^2 rtol = 1e-6
+        @test comoving(particles, :BH_BPressure) ≈ a^4 * physical(particles, :BH_BPressure)
         # the scalings that the files of TNG50-2 have as attributes of the gas pressure
         @test ustrip(u"erg/cm^3", physical(particles, :Pressure)) ≈ h0^2 / a^3 * 6.769911178294544e-12 rtol =
             1e-3

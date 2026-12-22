@@ -304,8 +304,9 @@ The conversions of some properties need a remark:
   which the data specification rounds to 0.978 Gyr.
 - The magnetic fields are in Gauss.
 - The energies injected by the black holes are in M☉ (km/s)^2.
-- `BH_BPressure` is in Heaviside-Lorentz units, as in the data specification. Multiply it by 4π for the units of
-  `MagneticField`.
+- `BH_BPressure` is the magnetic pressure B²/8π of the gas around a black hole, in the same units as `BH_Pressure`. The
+  conversion scales it as the square of `MagneticField`, h²/a⁴. The data specification gives other powers of h and a,
+  which do not agree with the magnetic fields of the gas in TNG50.
 - `TimeStep` is returned as stored in the files, since its units are not documented.
 - `GFM_StellarFormationTime` is the scale factor at which a star formed.
 

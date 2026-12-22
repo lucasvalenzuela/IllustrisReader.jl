@@ -18,7 +18,7 @@ const _PHYSVEL = (p -> 1 + p.z, u"km/s")
 const _SPIN = (p -> 1 / p.h0, u"kpc*km/s")
 const _ENERGY = (nothing, u"(km/s)^2") # per unit mass
 const _DENSITY = (p -> 1e10 * p.h0^2, u"Msun/kpc^3")
-# with the distance exponent -3
+# with the distance exponent -3, or -4 for the magnetic pressure
 const _PRESSURE = (p -> 1e10 * p.h0^2, u"Msun*(km/s)^2/kpc^3")
 const _SFR = (nothing, u"Msun/yr")
 # The energies injected by black holes, with the distance exponent 2.
@@ -189,17 +189,10 @@ function default_particle_config()
         :stellar_photometrics,
         :mag,
     )
-    # The units are those of the data specification, h^4 / a^4 1e10 Msun (km/s)^2 / ckpc^3 in Heaviside-Lorentz units;
-    # multiply by 4π for the units of MagneticField.
-    add_property!(
-        c,
-        "BH_BPressure",
-        (p -> p.h0^4 * (1 + p.z)^4 * 1e10, u"Msun*(km/s)^2/kpc^3"),
-        -3,
-        :BH_BPressure,
-        :bh_bpressure,
-        :bpressure,
-    )
+    # The magnetic pressure B^2 / 8π, which scales as h^2 / a^4 like the square of MagneticField: in the files of TNG50, it
+    # is MagneticField^2 / 8π of the gas around the black holes at all redshifts. This differs from the data
+    # specification, which gives h^4 / a^4 1e10 Msun (km/s)^2 / ckpc^3.
+    add_property!(c, "BH_BPressure", _PRESSURE, -4, :BH_BPressure, :bh_bpressure, :bpressure)
     add_property!(
         c,
         "BH_CumEgyInjection_QM",
