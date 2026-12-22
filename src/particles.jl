@@ -442,6 +442,13 @@ function CosmoReaderBase.read_halo_particles(
     CosmoReaderBase.assert_unit_type(units)
     s = get_snapshot(halo)
     requests = _particle_requests(s, typeprops)
+    # without this check, the result would be empty, since the group catalogs count no tracers for the halos
+    any(r -> r.group == _TRACERS, requests) && throw(
+        ArgumentError(
+            "the tracers of a halo cannot be read directly, since the files do not order the tracers by halo; read " *
+            "the tracers of the snapshot and select the ones whose ParentID is the ID of a particle of the halo",
+        ),
+    )
     typeranges = _particle_ranges(halo)
     vals, numbers = _read_requests(s, requests) do rs
         _read_ranges(s, rs, UnitRange{Int}[typeranges[r.index] for r in rs])

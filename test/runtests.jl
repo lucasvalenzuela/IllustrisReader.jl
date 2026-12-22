@@ -677,6 +677,10 @@ end
                 :pos,
             )
             @test_throws "the halo ID 3 is outside of the IDs 0:2" read_particle_ids(Halo(s, 3))
+            tracers = :tracers => [:TracerID]
+            for h in (Halo(s, 0), Subhalo(s, 0)), typeprops in ([tracers], [:gas => [:id], tracers])
+                @test_throws "the tracers of a halo cannot be read directly" read_particles!(h, typeprops)
+            end
         end
 
         @testset "Offsets of the particles" begin
