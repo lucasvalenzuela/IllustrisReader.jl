@@ -2,11 +2,11 @@
     IllustrisSimulation(dir; name=basename(dir), kwargs...)
     IllustrisSimulation(config::IllustrisReaderConfig, dir)
 
-Simulation of the Illustris or IllustrisTNG project, read from its files. The directory `dir` of the simulation, e.g.,
+Simulation of the IllustrisTNG project, read from its files. The directory `dir` of the simulation, e.g.,
 `path/to/TNG50-1`, holds the directory `output` with the snapshots and group catalogs. The keyword arguments are those
 of [`IllustrisReaderConfig`](@ref).
 
-The functions [`TNG50`](@ref), [`TNG100`](@ref), and [`TNG300`](@ref) return the simulations of IllustrisTNG.
+The functions [`TNG50`](@ref), [`TNG100`](@ref), and [`TNG300`](@ref) return the simulations by their names.
 
 # Examples
 ```jldoctest

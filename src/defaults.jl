@@ -1,4 +1,4 @@
-# The conversions from the simulation units of the Illustris simulations to comoving units, as the factor and the unit.
+# The conversions from the simulation units of the IllustrisTNG simulations to comoving units, as the factor and the unit.
 # The factors take the parameters `p` of a snapshot, with the little h `p.h0` and the redshift `p.z`. CosmoReaderBase
 # multiplies the values by the factor for comoving units, and further by the scale factor a = 1 / (1 + z) to the power
 # of the distance exponent of the property for physical units.
@@ -37,8 +37,8 @@ const _TYPE_NAMES = (:gas, :dm, :none, :tracers, :stars, :bh)
 """
     IllustrisReader.default_particle_types()
 
-Returns the particle types of the Illustris simulations: `:gas` (type 0), `:dm` (1), `:tracers` (3), `:stars` (4), and
-`:bh` (5).
+Returns the particle types of the IllustrisTNG simulations: `:gas` (type 0), `:dm` (1), `:tracers` (3), `:stars` (4),
+and `:bh` (5).
 
 The files also hold the wind particles, gas in the wind phase, as type 4. They have a `GFM_StellarFormationTime` of at
 most 0 and are read as the additional particle type `:wind`, so `:stars` does not include them.

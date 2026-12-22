@@ -5,8 +5,8 @@ const _WIND = :wind
 """
     IllustrisReaderConfig(; name, kwargs...)
 
-Config of an Illustris or IllustrisTNG simulation. A config belongs to the directory of the first simulation that uses
-it, since it holds the objects read from the files of the simulation.
+Config of an IllustrisTNG simulation. A config belongs to the directory of the first simulation that uses it, since it
+holds the objects read from the files of the simulation.
 
 # Keyword arguments
 - `name`: name of the simulation

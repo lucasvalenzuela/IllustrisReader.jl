@@ -21,6 +21,7 @@ export ConfigManager
 
 public default_particle_types, default_particle_config, default_halo_config, default_subhalo_config
 public get_tng_dir, clear_cache!, clear_runs!
+public IllustrisMergerTree, IllustrisMergerTreeNode
 
 include("cache.jl")
 include("defaults.jl")
