@@ -1,6 +1,7 @@
 using IllustrisReader
 using Test
-using HDF5: h5open
+using FillArrays: Fill
+using HDF5: attributes, delete_attribute, delete_object, h5open
 using Aqua
 using ExplicitImports
 using JET
@@ -428,6 +429,254 @@ end
             snap = get_snapshot(IllustrisSimulation(dir; name="Box"), 97)
             @test isempty(read_halos(snap, [:id]).id)
             @test_throws "there are no halos from which to get the types" read_halos(snap, [:pos])
+        end
+    end
+
+    @testset "Particles" begin
+        sim = mock_simulation()
+        h0 = MOCK_H0
+        s = get_snapshot(sim, 98) # z = 1
+        a = 1 / 2
+        types = [:gas => 0, :dm => 1, :stars => 4, :bh => 5]
+        data = Dict(type => mock_particles(t) for (type, t) in types)
+        lentypes = (Halo => MOCK_HALOS["GroupLenType"], Subhalo => MOCK_SUBHALOS["SubhaloLenType"])
+        # the 1-based indices of the particles of the halo in the snapshot
+        function halo_inds(h, t)
+            starts = _mock_halo_starts()[h isa Halo ? 1 : 2]
+            len = (h isa Halo ? MOCK_HALOS["GroupLenType"] : MOCK_SUBHALOS["SubhaloLenType"])[t + 1, h.id + 1]
+            return starts[t + 1, h.id + 1] .+ (1:len)
+        end
+
+        @testset "Snapshot" begin
+            props = [:Coordinates, :ParticleIDs, :Velocities]
+            pc = read_particles(s, [type => props for (type, _) in types]; units=:sim)
+            @test CRB.get_units(pc) == (; units=:sim, unitful=false)
+            for (type, _) in types, prop in props
+                @test pc[type][prop] == data[type][String(prop)]
+                @test eltype(pc[type][prop]) == eltype(data[type][String(prop)])
+            end
+            pc = read_particles(
+                s,
+                [:gas => [:pos, :Coordinates, :vel, :mass, :GFM_Metals], :dm => [:mass, :Masses]],
+            )
+            @test pc.gas.pos ≈ data[:gas]["Coordinates"] .* a ./ h0
+            @test pc.gas.Coordinates === pc.gas.pos
+            @test pc.gas.vel ≈ data[:gas]["Velocities"] .* sqrt(a)
+            @test pc.gas.mass ≈ data[:gas]["Masses"] .* 1e10 ./ h0
+            @test pc.gas.GFM_Metals[:He, 1] ≈ data[:gas]["GFM_Metals"][2, 1]
+            # the header has the mass of the dark matter
+            @test pc.dm.mass == pc.dm.Masses == Fill(0.5 * 1e10 / h0, 60)
+            @test pc.dm.mass isa Fill
+            @test read_particles(s, :dm, :mass; unitful=true).dm.mass isa Fill{<:Unitful.Mass}
+            @test keys(read_particles(s, Pair{Symbol,Vector{Symbol}}[])) |> isempty
+        end
+
+        @testset "All properties" begin
+            pc = read_particles(s)
+            @test issetequal(keys(pc), [:gas, :dm, :tracers, :stars, :bh])
+            @test issetequal(keys(pc.gas), [:pos, :id, :vel, :mass, :GFM_Metals, :rho])
+            @test issetequal(keys(pc.dm), [:pos, :id, :vel, :mass])
+            @test pc.tracers.TracerID == 3001:3007
+            gas = read_particles(s, :gas)
+            @test only(keys(gas)) == :gas
+            @test gas.gas == pc.gas
+        end
+
+        @testset "Particles by ID" begin
+            ids = [data[:gas]["ParticleIDs"][[30, 2]]; data[:stars]["ParticleIDs"][3]]
+            pc = read_particles(
+                s,
+                [:gas => [:pos, :id], :dm => [:mass, :vel], :stars => [:mass]],
+                ids;
+                units=:sim,
+            )
+            @test pc.gas.id == data[:gas]["ParticleIDs"][[2, 30]]
+            @test pc.gas.pos == data[:gas]["Coordinates"][:, [2, 30]]
+            @test isempty(pc.dm.mass)
+            @test pc.dm.vel isa Matrix{Float32}
+            @test size(pc.dm.vel) == (3, 0)
+            @test pc.stars.mass == data[:stars]["Masses"][[3]]
+            @test_throws "IDs of the particles have to be integers" read_particles(s, [:gas => [:pos]], [1.0])
+        end
+
+        @testset "Cuboid" begin
+            L = MOCK_BOXSIZE
+            # around halo 1 at the border of the box, given across the border on both sides
+            for center in ([499.0, 1.0, 250.0], [-1.0, 501.0, 250.0]), shift_to_center in (false, true)
+                lower, upper = center .- 12, center .+ [12, 11, 13]
+                mid = (lower .+ upper) ./ 2
+                pc = CRB.read_particles_in_cuboid(
+                    s,
+                    [:gas => [:id], :dm => [:pos, :id, :mass]],
+                    lower,
+                    upper;
+                    units=:sim,
+                    shift_to_center,
+                )
+                for (type, d) in ((:gas, data[:gas]), (:dm, data[:dm]))
+                    pos = d["Coordinates"]
+                    # all periodic images of the particles
+                    images = [pos .+ L .* [i, j, k] for i in -1:1 for j in -1:1 for k in -1:1]
+                    inside(p) = vec(all(lower .<= p .<= upper; dims=1))
+                    inds = findall(reduce(.|, inside.(images)))
+                    @test pc[type].id == d["ParticleIDs"][inds]
+                    type === :gas && continue
+                    @test !isempty(inds)
+                    expected = reduce(hcat, [only(p[:, i] for p in images if inside(p)[i]) for i in inds])
+                    @test pc.dm.pos ≈ (shift_to_center ? expected .- mid : expected)
+                end
+                @test pc.dm.mass == Fill(0.5, length(pc.dm.id))
+            end
+            everything = CRB.read_particles_in_cuboid(s, [:gas => [:id]], zeros(3), fill(L, 3); units=:sim)
+            @test everything.gas.id == data[:gas]["ParticleIDs"]
+            nothing_inside =
+                read_particles(s, [:gas => [:pos]], CosmoSphere([250.0, 60.0, 10.0], 1.0); units=:sim)
+            @test size(nothing_inside.gas.pos) == (3, 0)
+            cuboid(lower, upper) = CRB.read_particles_in_cuboid(s, [:gas => [:id]], lower, upper)
+            @test_throws "has to be at most the upper right corner" cuboid(ones(3), zeros(3))
+            @test_throws "have to have 3 coordinates" cuboid(zeros(2), ones(2))
+        end
+
+        @testset "Halo particles: $H $id" for (H, lens) in lentypes, id in 0:(size(lens, 2) - 1)
+            h = H(s, id)
+            props = [:Coordinates, :ParticleIDs]
+            pc = CRB.read_halo_particles(h, [type => props for (type, _) in types]; units=:sim, unitful=false)
+            ids = UInt64[]
+            for (type, t) in types
+                inds = halo_inds(h, t)
+                @test pc[type].ParticleIDs == data[type]["ParticleIDs"][inds]
+                @test pc[type].Coordinates == data[type]["Coordinates"][:, inds]
+                append!(ids, data[type]["ParticleIDs"][inds])
+            end
+            @test read_particle_ids(h) == ids
+            @test ids isa Vector{UInt64}
+            # reading by halo is the same as selecting the particles by their IDs
+            byids = read_particles(s, [:gas => [:id]], ids)
+            @test read_particles!(h, [:gas => [:id]]).gas.id == byids.gas.id
+        end
+
+        @testset "Halo at the border of the box" begin
+            h = read_particles!(Halo(s, 2), [:dm => [:pos, :mass]]; units=:sim, shift_to_center=true)
+            @test size(h.dm.pos) == (3, 10)
+            @test all(abs.(h.dm.pos) .<= 20)
+            @test length(h.dm.mass) == 10
+            h = read_particles!(
+                Halo(s, 2),
+                [:dm => [:pos]],
+                CosmoSphere(15.0);
+                units=:sim,
+                shift_to_center=true,
+            )
+            @test 0 < size(h.dm.pos, 2) < 10
+            h = read_particles!(Halo(s, 2), [:dm => [:id]], 25.0; units=:sim, readall=true)
+            @test issubset(data[:dm]["ParticleIDs"][halo_inds(Halo(s, 2), 1)], h.dm.id)
+            # a halo without stars
+            @test isempty(read_particles!(Halo(s, 2), [:stars => [:mass]]).stars.mass)
+        end
+
+        @testset "CosmoReaderBase interface" begin
+            CRB.test_interface(
+                sim;
+                snapshotid=98,
+                typeprops=[:dm => [:mass], :gas => [:vel, :GFM_Metals]],
+                haloid=1,
+                subhaloid=1,
+                haloprops=[:mtot, :GroupLenType],
+                subhaloprops=[:SubhaloMass, :SubhaloVmax],
+            )
+            CRB.test_interface(
+                sim;
+                snapshotid=99,
+                typeprops=[:dm => [:Coordinates, :ParticleIDs, :mass]],
+                haloid=2,
+                subhaloid=3,
+            )
+        end
+
+        @testset "Invalid requests" begin
+            @test_throws "the particle type :unknown is not in the config" read_particles(s, :unknown)
+            @test_throws "the particle type :unknown is not in the config" read_particles(
+                s,
+                [:unknown => [:pos]],
+            )
+            @test_throws ":unknown is not in the config" read_particles(s, :gas, :unknown)
+            @test_throws "have to be a vector of Symbols" read_particles(s, [:gas => :pos])
+            @test_throws "appears more than once" read_particles(s, [:gas => [:pos], :gas => [:id]])
+            @test_throws ":dm particles of Snapshot 98 of Box do not have the field Density" read_particles(
+                s,
+                :dm,
+                :rho,
+            )
+            @test_throws "do not have the field Coordinates" read_particles(s, :tracers, :pos)
+            @test_throws "Snapshot 97 of Box has no particle files" read_particles(
+                get_snapshot(sim, 97),
+                :gas,
+                :pos,
+            )
+            @test_throws "the halo ID 3 is outside of the IDs 0:2" read_particle_ids(Halo(s, 3))
+        end
+
+        @testset "Offsets of the particles" begin
+            dir = write_mockdata(realtempdir())
+            file = joinpath(dir, "postprocessing", "offsets", "offsets_098.hdf5")
+            box = IllustrisSimulation(dir; name="Box")
+            snap = get_snapshot(box, 98)
+            rm(file)
+            # the headers of the particle files are read without the offsets file
+            @test read_particles(snap, :gas, :id).gas.id == data[:gas]["ParticleIDs"]
+            @test_throws "requires the offsets file $file" read_particle_ids(Halo(snap, 0))
+            # particles of a halo that the snapshot does not have
+            starts = _mock_halo_starts()[1]
+            starts[1, 1] = 30
+            h5open(joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5"), "r+") do f
+                f["Group/SnapByType"][:, :] = starts
+            end
+            @test_throws "the particles 31:50 of type 0 of the halo 0 are not among the 35" read_particle_ids(
+                Halo(get_snapshot(box, 99), 0),
+            )
+            # numbers of particles in the offsets file that the particle files do not have
+            h5open(joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5"), "r+") do f
+                f["FileOffsets/SnapByType"][1, 2] = 14
+            end
+            IR.clear_cache!(box)
+            @test_throws "has 15 instead of 14 :gas particles in the file" read_particles(
+                get_snapshot(box, 99),
+                :gas,
+                :id,
+            )
+        end
+
+        @testset "Type without particles in the snapshot" begin
+            dir = write_mockdata(realtempdir())
+            function remove_stars(id)
+                for i in 0:2
+                    h5open(joinpath(dir, "output", "snapdir_0$id", "snap_0$id.$i.hdf5"), "r+") do f
+                        haskey(f, "PartType4") && delete_object(f, "PartType4")
+                        for (name, T) in (("NumPart_ThisFile", Int32), ("NumPart_Total", UInt32))
+                            numbers = read(attributes(f["Header"])[name])
+                            numbers[5] = 0
+                            delete_attribute(f["Header"], name)
+                            attributes(f["Header"])[name] = T.(numbers)
+                        end
+                    end
+                end
+                h5open(joinpath(dir, "postprocessing", "offsets", "offsets_0$id.hdf5"), "r+") do f
+                    f["FileOffsets/SnapByType"][5, :] = zeros(Int, 3)
+                end
+            end
+            remove_stars(98)
+            box = IllustrisSimulation(dir; name="Box")
+            stars = read_particles(get_snapshot(box, 98), :stars, [:pos, :mass]).stars
+            @test size(stars.pos) == (3, 0)
+            @test stars.mass isa Vector{Float32}
+            @test isempty(keys(read_particles(get_snapshot(box, 98), :stars).stars))
+            remove_stars(99)
+            IR.clear_cache!(box)
+            @test_throws "has no :stars particles, and neither has Snapshot 99" read_particles(
+                get_snapshot(box, 98),
+                :stars,
+                :pos,
+            )
         end
     end
 

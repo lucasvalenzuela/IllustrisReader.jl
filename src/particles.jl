@@ -1,0 +1,421 @@
+# The particles of each type are split over the files of a snapshot. They are ordered by halo and within it by subhalo,
+# so the particles of a halo or subhalo are consecutive, but can be spread over several files. Opening a file takes much
+# longer than reading a few datasets, so each file is opened once for all types and fields that are read.
+
+# The particle type of the Monte Carlo tracers, which have the IDs TracerID instead of ParticleIDs.
+const _TRACERS = "PartType3"
+
+_particle_info(s::IllustrisSnapshot) =
+    _cached!(() -> _read_particle_info(s), _cache(get_simulation(s)).particles, s.id)
+
+function _read_particle_info(s::IllustrisSnapshot)
+    has_snapdata(s) || throw(ArgumentError("$s has no particle files"))
+    nfiles, totals, masses = h5open(_file(s.snapbase, 0), "r") do f
+        h = attributes(f["Header"])
+        low, high = read(h["NumPart_Total"]), read(h["NumPart_Total_HighWord"])
+        Int(read(h["NumFilesPerSnapshot"])),
+        Int.(low) .+ Int.(high) .<< 32,
+        Vector{Float64}(read(h["MassTable"]))
+    end
+    file = _offsets_file(s)
+    starts =
+        isfile(file) ? _read_particle_starts_from_offsets(file) :
+        _read_particle_starts_from_headers(s, nfiles)
+    checked = map(eachindex(totals)) do t
+        _checked_starts(starts[t, :], nfiles, totals[t], "particles of type $(t - 1)", s)
+    end
+    return ParticleInfo(checked, masses)
+end
+
+_read_particle_starts_from_offsets(file) =
+    h5open(f -> Matrix{Int}(read(f["FileOffsets/SnapByType"]::HDF5.Dataset)), file, "r")
+
+# The headers give the same numbers as the offsets file, but this opens all files of the snapshot.
+function _read_particle_starts_from_headers(s::IllustrisSnapshot, nfiles::Int)
+    numbers = map(0:(nfiles - 1)) do i
+        h5open(f -> Vector{Int}(read(attributes(f["Header"])["NumPart_ThisFile"])), _file(s.snapbase, i), "r")
+    end
+    starts = zeros(Int, length(first(numbers)), nfiles)
+    for i in 2:nfiles
+        starts[:, i] = starts[:, i - 1] .+ numbers[i - 1]
+    end
+    return starts
+end
+
+
+# The properties `props` of a particle type to read from the snapshot. `propfields` are their fields, and `fields` the
+# ones to read, without the masses if all particles of the type have the mass `mass` in the header.
+struct ParticleRequest
+    type::Symbol
+    group::String
+    index::Int
+    props::Vector{Symbol}
+    propfields::Vector{String}
+    fields::Vector{String}
+    mass::Union{Nothing,Float64}
+end
+
+_particle_config(s::IllustrisSnapshot) = _property_config(s, AbstractParticles)
+
+function _particle_types(s::IllustrisSnapshot, type::Symbol)
+    config = CosmoReaderBase.get_config(get_simulation(s))
+    types = config.particle_types
+    haskey(types, type) || throw(
+        ArgumentError(
+            "the particle type :$type is not in the config of the simulation, whose particle types are " *
+            join(repr.(CosmoReaderBase.particle_types(config)), ", "),
+        ),
+    )
+    return types
+end
+
+function ParticleRequest(s::IllustrisSnapshot, type::Symbol, props)
+    props isa AbstractVector{Symbol} || throw(
+        ArgumentError(
+            "the properties of a particle type have to be a vector of Symbols, e.g., :gas => [:pos], but the ones " *
+            "of :$type are $(repr(props))",
+        ),
+    )
+    types = _particle_types(s, type)
+    index = particleindex(types, type)
+    c = _particle_config(s)
+    propfields = String[_field(c, prop) for prop in props]
+    fields = unique(propfields)
+    tablemass = _particle_info(s).masses[index]
+    mass = "Masses" in fields && !iszero(tablemass) ? tablemass : nothing
+    isnothing(mass) || filter!(!=("Masses"), fields)
+    return ParticleRequest(type, types[type], index, collect(Symbol, props), propfields, fields, mass)
+end
+
+function _particle_requests(s::IllustrisSnapshot, typeprops)
+    allunique(first(typeprop) for typeprop in typeprops) ||
+        throw(ArgumentError("a particle type appears more than once in the types $(repr(first.(typeprops)))"))
+    return ParticleRequest[ParticleRequest(s, type, props) for (type, props) in typeprops]
+end
+
+_starts(s::IllustrisSnapshot, r::ParticleRequest) = _particle_info(s).starts[r.index]
+
+# The dataset `field` of the particles in the file `f`, which has `n` particles of the type.
+function _dataset(f, s::IllustrisSnapshot, r::ParticleRequest, field, n)
+    g = f[r.group]::HDF5.Group
+    haskey(g, field) ||
+        throw(ArgumentError("the $(repr(r.type)) particles of $s do not have the field $field"))
+    dset = g[field]::HDF5.Dataset
+    size(dset)[end] == n || throw(
+        DimensionMismatch(
+            "the field $field has $(size(dset)[end]) instead of $n $(repr(r.type)) particles in the file " *
+            HDF5.filename(f),
+        ),
+    )
+    return dset
+end
+
+# Empty values of the field with the type and rows of its dataset. If the snapshot has no particles of the type, the
+# dataset is taken from the last snapshot. The values are kept, since many halos have, e.g., no stars.
+function _empty_field(s::IllustrisSnapshot, r::ParticleRequest, field)
+    vals = _cached!(_cache(get_simulation(s)).emptyfields, (s.id, r.group, field)) do
+        with = iszero(last(_starts(s, r))) ? get_last_snapshot(get_simulation(s); forcesnap=true) : s
+        starts = _starts(with, r)
+        n = last(starts)
+        iszero(n) && throw(
+            ArgumentError(
+                "$s has no $(repr(r.type)) particles, and neither has $with, from which to get the type of the " *
+                "field $field",
+            ),
+        )
+        i = searchsortedlast(starts, n - 1)
+        h5open(
+            f -> _read_range(_dataset(f, with, r, field, n - starts[i]), 1:0),
+            _file(with.snapbase, i - 1),
+            "r",
+        )
+    end
+    return copy(vals)
+end
+
+# The values of the fields of each request for the particles in `ranges`, the 1-based ranges in the snapshot.
+function _read_ranges(s::IllustrisSnapshot, requests, ranges)
+    vals = [Dict{String,Any}() for _ in requests]
+    for i in 1:_number_of_files(s)
+        # the particles in the file
+        fileranges = map(requests, ranges) do r, range
+            starts = _starts(s, r)
+            isempty(r.fields) ? (1:0) : intersect(range, (starts[i] + 1):starts[i + 1])
+        end
+        all(isempty, fileranges) && continue
+        h5open(_file(s.snapbase, i - 1), "r") do f
+            for (r, range, filerange, v) in zip(requests, ranges, fileranges, vals)
+                isempty(filerange) && continue
+                starts = _starts(s, r)
+                n = starts[i + 1] - starts[i]
+                for field in r.fields
+                    dset = _dataset(f, s, r, field, n)
+                    filevals = length(filerange) == n ? read(dset) : _read_range(dset, filerange .- starts[i])
+                    dest = get!(() -> _similar(filevals, length(range)), v, field)
+                    _copy_values!(
+                        dest,
+                        filerange .- (first(range) - 1),
+                        filevals,
+                        axes(filevals, ndims(filevals)),
+                    )
+                end
+            end
+        end
+    end
+    for (r, range, v) in zip(requests, ranges, vals), field in r.fields
+        isempty(range) && (v[field] = _empty_field(s, r, field))
+    end
+    return vals
+end
+
+_number_of_files(s::IllustrisSnapshot) = length(first(_particle_info(s).starts)) - 1
+
+# The values of the fields of each request and the numbers of particles, for the particles that `select` returns as the
+# indices in the values of `selectfield` in a file. This opens all files with particles of the types.
+function _read_selected(select, s::IllustrisSnapshot, requests, selectfield)
+    chunks = [Dict{String,Vector{Any}}(field => [] for field in r.fields) for r in requests]
+    numbers = zeros(Int, length(requests))
+    for i in 1:_number_of_files(s)
+        ns = map(r -> _starts(s, r)[i + 1] - _starts(s, r)[i], requests)
+        all(iszero, ns) && continue
+        h5open(_file(s.snapbase, i - 1), "r") do f
+            for (k, r) in pairs(requests)
+                iszero(ns[k]) && continue
+                selectvals = read(_dataset(f, s, r, selectfield, ns[k]))
+                inds = select(selectvals)
+                isempty(inds) && continue
+                numbers[k] += length(inds)
+                span = first(inds):last(inds)
+                for field in r.fields
+                    val = if field == selectfield
+                        _select(selectvals, inds)
+                    else
+                        _select(_read_range(_dataset(f, s, r, field, ns[k]), span), inds .- (first(span) - 1))
+                    end
+                    push!(chunks[k][field], val)
+                end
+            end
+        end
+    end
+    vals = map(requests, chunks) do r, c
+        Dict{String,Any}(
+            field => isempty(c[field]) ? _empty_field(s, r, field) : _join(identity.(c[field])) for
+            field in r.fields
+        )
+    end
+    return vals, numbers
+end
+
+_select(vals::AbstractVector, inds) = vals[inds]
+_select(vals::AbstractMatrix, inds) = vals[:, inds]
+_join(vals::AbstractVector{<:AbstractVector}) = reduce(vcat, vals)
+_join(vals::AbstractVector{<:AbstractMatrix}) = reduce(hcat, vals)
+
+# The collection of the particles with the values `vals` of the fields and the numbers of particles `numbers`.
+function _particle_collection(s::IllustrisSnapshot, requests, vals, numbers; units::Symbol, unitful::Bool)
+    c = _particle_config(s)
+    pc = SimulationParticleCollection(s)
+    for (r, v, n) in zip(requests, vals, numbers)
+        p = Particles(r.type)
+        hasmass = !isnothing(r.mass)
+        inds = findall(field -> !(hasmass && field == "Masses"), r.propfields)
+        _set_props!(p, r.props[inds], r.propfields[inds], v, c, s; units, unitful)
+        if hasmass
+            for prop in r.props[findall(==("Masses"), r.propfields)]
+                mass = CosmoReaderBase.convert_sim_to(
+                    r.mass,
+                    prop,
+                    c.units,
+                    _snapparams(s);
+                    propexp=c.dist_exponents,
+                    units,
+                    unitful,
+                )
+                p[prop] = Fill(mass, n)
+            end
+        end
+        pc[r.type] = p
+    end
+    return CosmoReaderBase.record_units!(pc, units, unitful)
+end
+
+
+function CosmoReaderBase.read_particles(
+    s::IllustrisSnapshot,
+    typeprops::AbstractVector{<:Union{Tuple,Pair}};
+    units::Symbol=:physical,
+    unitful::Bool=false,
+)
+    CosmoReaderBase.assert_unit_type(units)
+    requests = _particle_requests(s, typeprops)
+    ranges = UnitRange{Int}[1:last(_starts(s, r)) for r in requests]
+    vals = _read_ranges(s, requests, ranges)
+    return _particle_collection(s, requests, vals, length.(ranges); units, unitful)
+end
+
+function CosmoReaderBase.read_particles(s::IllustrisSnapshot, type::Symbol; kwargs...)
+    _particle_types(s, type)
+    return _read_all_properties(s, [type]; kwargs...)
+end
+
+CosmoReaderBase.read_particles(s::IllustrisSnapshot; kwargs...) = _read_all_properties(
+    s,
+    CosmoReaderBase.particle_types(CosmoReaderBase.get_config(get_simulation(s)));
+    kwargs...,
+)
+
+# Types without particles in the snapshot are returned without properties.
+_read_all_properties(s::IllustrisSnapshot, types; kwargs...) =
+    read_particles(s, [type => _available_props(s, type) for type in types]; kwargs...)
+
+# The properties of the config that the particles of the type have in the files, and the mass if the header has it.
+function _available_props(s::IllustrisSnapshot, type::Symbol)
+    r = ParticleRequest(s, type, Symbol[])
+    info = _particle_info(s)
+    starts = info.starts[r.index]
+    n = last(starts)
+    iszero(n) && return Symbol[]
+    fields =
+        h5open(f -> keys(f[r.group]::HDF5.Group), _file(s.snapbase, searchsortedlast(starts, n - 1) - 1), "r")
+    iszero(info.masses[r.index]) || push!(fields, "Masses")
+    c = _particle_config(s)
+    return Symbol[propertyidentifier(c, field) for field in fields if hasname(c, field)]
+end
+
+function CosmoReaderBase.read_particles(
+    s::IllustrisSnapshot,
+    typeprops::AbstractVector{<:Union{Tuple,Pair}},
+    ids::AbstractVector;
+    units::Symbol=:physical,
+    unitful::Bool=false,
+)
+    CosmoReaderBase.assert_unit_type(units)
+    all(id -> id isa Integer && !(id isa Bool), ids) ||
+        throw(ArgumentError("the IDs of the particles have to be integers, but are $(repr(ids))"))
+    idset = Set(ids)
+    requests = _particle_requests(s, typeprops)
+    vals, numbers = _read_selected(s, requests, _particle_config(s)[:id]) do fileids
+        findall(in(idset), fileids)
+    end
+    return _particle_collection(s, requests, vals, numbers; units, unitful)
+end
+
+function CosmoReaderBase.read_particles_in_cuboid(
+    s::IllustrisSnapshot,
+    typeprops::AbstractVector{<:Union{Tuple,Pair}},
+    lowerleft::AbstractArray,
+    upperright::AbstractArray;
+    units::Symbol=:physical,
+    unitful::Bool=false,
+    shift_to_center::Bool=false,
+)
+    CosmoReaderBase.assert_unit_type(units)
+    Base.require_one_based_indexing(lowerleft, upperright)
+    length(lowerleft) == length(upperright) == 3 || throw(
+        DimensionMismatch(
+            "the corners of the cuboid have to have 3 coordinates, but have $(length(lowerleft)) and " *
+            "$(length(upperright))",
+        ),
+    )
+    CosmoReaderBase.assert_pos_of_unit_type(lowerleft, units, unitful)
+    CosmoReaderBase.assert_pos_of_unit_type(upperright, units, unitful)
+    all(lowerleft .<= upperright) || throw(
+        ArgumentError(
+            "the lower left corner $lowerleft of the cuboid has to be at most the upper right corner $upperright",
+        ),
+    )
+
+    c = _particle_config(s)
+    tosim(corner) = Float64.(
+        CosmoReaderBase.convert_to_sim(
+            corner,
+            :pos,
+            c.units,
+            _snapparams(s);
+            propexp=c.dist_exponents,
+            units,
+        ),
+    )
+    lower, upper = tosim(lowerleft), tosim(upperright)
+    boxsize = _params(s).boxsize
+    posfield = c[:pos]
+    requests = _particle_requests(s, typeprops)
+    vals, numbers = _read_selected(pos -> _inds_in_cuboid(pos, lower, upper, boxsize), s, requests, posfield)
+    for v in vals
+        haskey(v, posfield) && _wrap!(v[posfield], (lower .+ upper) ./ 2, boxsize, shift_to_center)
+    end
+    return _particle_collection(s, requests, vals, numbers; units, unitful)
+end
+
+# The indices of the positions `pos` of which a periodic image is in the cuboid.
+_inds_in_cuboid(pos::AbstractMatrix, lower, upper, boxsize) = findall(axes(pos, 2)) do j
+    all(d -> mod(pos[d, j] - lower[d], boxsize) <= upper[d] - lower[d], axes(pos, 1))
+end
+
+# Replaces the positions by their periodic images closest to `center`, relative to it if `shift`.
+function _wrap!(pos::AbstractMatrix, center, boxsize, shift::Bool)
+    for j in axes(pos, 2), d in axes(pos, 1)
+        x = pos[d, j] - center[d]
+        # positions that are not wrapped or shifted keep their exact values
+        nperiods = round(x / boxsize)
+        if shift
+            pos[d, j] = x - nperiods * boxsize
+        elseif !iszero(nperiods)
+            pos[d, j] -= nperiods * boxsize
+        end
+    end
+    return pos
+end
+
+
+# The 1-based ranges of the particles of the halo in the snapshot, by particle type.
+function _particle_ranges(halo::_HaloOrSubhalo)
+    s = get_snapshot(halo)
+    group = _group(_halo_type(halo))
+    numbers = only(_read_fields(halo, (group * "LenType",)))
+    file = _offsets_file(s)
+    isfile(file) ||
+        throw(ArgumentError("reading the particles of halos of $s requires the offsets file $file"))
+    starts = h5open(f -> (f["$group/SnapByType"]::HDF5.Dataset)[:, halo.id + 1], file, "r")
+    info = _particle_info(s)
+    return map(eachindex(info.starts, starts, numbers)) do t
+        range = (Int(starts[t]) + 1):(Int(starts[t]) + Int(numbers[t]))
+        isempty(range) ||
+            (first(range) >= 1 && last(range) <= last(info.starts[t])) ||
+            throw(
+                ArgumentError(
+                    "the particles $range of type $(t - 1) of the $(_kind(_halo_type(halo))) $(halo.id) are not among " *
+                    "the $(last(info.starts[t])) particles of $s",
+                ),
+            )
+        return range
+    end
+end
+
+CosmoReaderBase.reads_halo_particles(::IllustrisSnapshot) = true
+
+function CosmoReaderBase.read_halo_particles(
+    halo::_HaloOrSubhalo,
+    typeprops::AbstractVector{<:Union{Tuple,Pair}};
+    units::Symbol,
+    unitful::Bool,
+)
+    CosmoReaderBase.assert_unit_type(units)
+    s = get_snapshot(halo)
+    requests = _particle_requests(s, typeprops)
+    typeranges = _particle_ranges(halo)
+    ranges = UnitRange{Int}[typeranges[r.index] for r in requests]
+    vals = _read_ranges(s, requests, ranges)
+    return _particle_collection(s, requests, vals, length.(ranges); units, unitful)
+end
+
+function CosmoReaderBase.read_particle_ids(halo::_HaloOrSubhalo)
+    s = get_snapshot(halo)
+    types = CosmoReaderBase.particle_types(CosmoReaderBase.get_config(get_simulation(s)))
+    typeranges = _particle_ranges(halo)
+    requests = ParticleRequest[ParticleRequest(s, type, [:id]) for type in types]
+    filter!(r -> r.group != _TRACERS && !isempty(typeranges[r.index]), requests)
+    vals = _read_ranges(s, requests, UnitRange{Int}[typeranges[r.index] for r in requests])
+    ids = [v[only(r.fields)] for (r, v) in zip(requests, vals)]
+    return isempty(ids) ? UInt64[] : _join(identity.(ids))
+end

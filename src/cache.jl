@@ -84,6 +84,13 @@ struct CatalogStarts
     subhalos::Vector{Int}
 end
 
+# For each particle type, the 0-based index of the first particle in each file of a snapshot, followed by the total
+# number, and the mass in the header if it is the same for all particles, or else 0.
+struct ParticleInfo
+    starts::Vector{Vector{Int}}
+    masses::Vector{Float64}
+end
+
 # The objects of a simulation that are read once and kept in memory. Several tasks can use the cache at the same time:
 # each object is read by the first task that needs it, and objects of different keys are read in parallel. A cache
 # belongs to the directory `dir` of the first simulation that uses it.
@@ -94,6 +101,8 @@ mutable struct IllustrisCache
     const snapshots::CacheDict{Int,Any}
     const params::CacheDict{Int,SnapshotParams}
     const catalogs::CacheDict{Int,CatalogStarts}
+    const particles::CacheDict{Int,ParticleInfo}
+    const emptyfields::CacheDict{Tuple{Int,String,String},Any}
 end
 
 IllustrisCache() = IllustrisCache(
@@ -103,6 +112,8 @@ IllustrisCache() = IllustrisCache(
     CacheDict{Int,Any}(),
     CacheDict{Int,SnapshotParams}(),
     CacheDict{Int,CatalogStarts}(),
+    CacheDict{Int,ParticleInfo}(),
+    CacheDict{Tuple{Int,String,String},Any}(),
 )
 
 Base.show(io::IO, ::IllustrisCache) = print(io, "IllustrisCache()")
@@ -112,5 +123,7 @@ function _clear!(cache::IllustrisCache)
     empty!(cache.snapshots)
     empty!(cache.params)
     empty!(cache.catalogs)
+    empty!(cache.particles)
+    empty!(cache.emptyfields)
     return cache
 end

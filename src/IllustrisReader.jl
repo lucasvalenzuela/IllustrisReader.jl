@@ -7,6 +7,7 @@ using CosmoReaderBase: AbstractCosmoReaderConfig
 using CosmoReaderBase.ConfigManager
 @reexport using CosmoParticles
 using Cosmology: Cosmology, cosmology
+using FillArrays: Fill
 using HDF5: HDF5, attributes, h5open
 using NamedRowArrays: NamedRowArray
 @reexport using Unitful, UnitfulAstro
@@ -26,6 +27,7 @@ include("config.jl")
 include("simulation.jl")
 include("snapshot.jl")
 include("halos.jl")
+include("particles.jl")
 include("runs.jl")
 
 end

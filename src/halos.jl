@@ -132,7 +132,7 @@ function _read_fields(s::IllustrisSnapshot, H::Type, fields, ::Nothing)
             for (j, field) in pairs(fields)
                 filevals = read(_dataset(f, s, H, field, length(range)))
                 isassigned(vals, j) || (vals[j] = _similar(filevals, n))
-                _copy_halos!(vals[j], range, filevals, axes(filevals, ndims(filevals)))
+                _copy_values!(vals[j], range, filevals, axes(filevals, ndims(filevals)))
             end
         end
     end
@@ -158,7 +158,7 @@ function _read_fields(s::IllustrisSnapshot, H::Type, fields, ids::AbstractVector
             for (j, field) in pairs(fields)
                 filevals = _read_range(_dataset(f, s, H, field, starts[i + 1] - starts[i]), inds)
                 isassigned(vals, j) || (vals[j] = _similar(filevals, length(ids)))
-                _copy_halos!(vals[j], order[k:l], filevals, selected)
+                _copy_values!(vals[j], order[k:l], filevals, selected)
             end
         end
         k = l + 1
@@ -183,8 +183,8 @@ end
 # An array like `vals` for `n` halos.
 _similar(vals, n) = similar(vals, (Base.front(size(vals))..., n))
 
-_copy_halos!(vals::AbstractVector, inds, filevals, fileinds) = (vals[inds]=view(filevals, fileinds); vals)
-_copy_halos!(vals::AbstractMatrix, inds, filevals, fileinds) =
+_copy_values!(vals::AbstractVector, inds, filevals, fileinds) = (vals[inds]=view(filevals, fileinds); vals)
+_copy_values!(vals::AbstractMatrix, inds, filevals, fileinds) =
     (vals[:, inds]=view(filevals, :, fileinds); vals)
 
 
@@ -298,17 +298,31 @@ function _read_halos(
         halos[:id] = idvals
     end
 
+    return _set_props!(
+        halos,
+        readprops,
+        propfields,
+        Dict{String,Any}(zip(fields, vals)),
+        c,
+        s;
+        units,
+        unitful,
+    )
+end
+
+# Sets the properties `props` with the fields `propfields` to the values `vals` of the fields in simulation units, which
+# are converted in place. A field with several identifiers in `props` is converted once, and they share its values.
+function _set_props!(p, props, propfields, vals, c::PropertyConfig, s::IllustrisSnapshot; units, unitful)
     params = _snapparams(s)
     propexp = c.dist_exponents
     converted = Dict{String,Any}()
-    for (prop, field) in zip(readprops, propfields)
-        halos[prop] = get!(converted, field) do
-            val = vals[findfirst(==(field), fields)]
-            val = CosmoReaderBase.convert_sim_to!(val, prop, c.units, params; propexp, units, unitful)
+    for (prop, field) in zip(props, propfields)
+        p[prop] = get!(converted, field) do
+            val = CosmoReaderBase.convert_sim_to!(vals[field], prop, c.units, params; propexp, units, unitful)
             return _with_rownames(val, c, prop)
         end
     end
-    return halos
+    return p
 end
 
 for (f, Hs, H) in ((:read_halos, :Halos, :Halo), (:read_subhalos, :Subhalos, :Subhalo))
