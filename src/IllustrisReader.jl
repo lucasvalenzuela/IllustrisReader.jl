@@ -28,6 +28,7 @@ include("simulation.jl")
 include("snapshot.jl")
 include("halos.jl")
 include("particles.jl")
+include("mergertrees.jl")
 include("runs.jl")
 
 end

@@ -754,3 +754,42 @@ function default_subhalo_config()
     add_property!(c, "SubhaloVelDisp", _PHYSVEL, 1, :veldisp, :SubhaloVelDisp, :VelDisp)
     return c
 end
+
+
+## merger trees
+# The properties of the nodes of the merger trees that the group catalogs do not have. All other fields of the merger
+# trees have the names and units of the fields of the group catalogs.
+function _default_tree_config()
+    c = PropertyConfig{String}()
+    # the mass of the particles that SubLink follows, unlike SubhaloMass, whose identifiers include :Mass
+    add_property!(c, "Mass", _MASS, :tree_mass)
+    add_property!(c, "MassHistory", _MASS, :MassHistory, :mass_history)
+    for field in (
+        "NumParticles",
+        "SubhaloIDRaw",
+        # the links between the nodes
+        "SubhaloID",
+        "TreeID",
+        "RootDescendantID",
+        "MainLeafProgenitorID",
+        "LastProgenitorID",
+        "FirstProgenitorID",
+        "NextProgenitorID",
+        "DescendantID",
+        "FirstSubhaloInFOFGroupID",
+        "NextSubhaloInFOFGroupID",
+        "FirstProgenitor",
+        "NextProgenitor",
+        "Descendant",
+        "FirstHaloInFOFGroup",
+        "NextHaloInFOFGroup",
+        # the snapshot, subhalo, and file of the group catalog of the node
+        "SnapNum",
+        "SubfindID",
+        "SubhaloNumber",
+        "FileNr",
+    )
+        add_property!(c, field, _NONE, Symbol(field))
+    end
+    return c
+end

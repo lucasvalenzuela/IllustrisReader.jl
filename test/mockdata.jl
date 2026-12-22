@@ -1,6 +1,6 @@
 # Mock output of an IllustrisTNG simulation, with the file layout, attributes, and number types of TNG50-1.
 
-using HDF5: attributes, create_group, h5open
+using HDF5: attributes, create_group, delete_object, h5open
 
 const MOCK_H0 = 0.5
 const MOCK_BOXSIZE = 500.0 # ckpc/h
@@ -165,11 +165,169 @@ function _write_snapshot(dir, id, z)
     return nothing
 end
 
+# The merger trees by file: the nodes of each tree with their snapshot, subhalo, index of the descendant among the nodes of
+# the tree or 0, and halo. The progenitors of a node are in their order. The subhalo 4 of the snapshot 98 has no node.
+const MOCK_TREES = [
+    [[
+        (; snap=99, id=0, desc=0, halo=0),
+        (; snap=99, id=1, desc=0, halo=0),
+        (; snap=99, id=2, desc=0, halo=0),
+        (; snap=98, id=0, desc=1, halo=0),
+        (; snap=98, id=1, desc=2, halo=0),
+        (; snap=98, id=2, desc=1, halo=0),
+    ],],
+    [
+        [
+            (; snap=99, id=4, desc=0, halo=1),
+            (; snap=99, id=3, desc=0, halo=1),
+            (; snap=98, id=3, desc=2, halo=1),
+        ],
+        [(; snap=98, id=4, desc=0, halo=1)][1:0],
+    ],
+]
+
+# The links of the nodes of a tree as indices of the nodes, or 0 for none.
+function mock_links(tree)
+    n = length(tree)
+    progs = [findall(node -> node.desc == k, tree) for k in 1:n]
+    fofs = [findall(node -> (node.snap, node.halo) == (tree[k].snap, tree[k].halo), tree) for k in 1:n]
+    next(inds, k) = get(inds, findfirst(==(k), inds) + 1, 0)
+    return (;
+        first_progenitor=[get(p, 1, 0) for p in progs],
+        descendant=[node.desc for node in tree],
+        next_progenitor_sibling=[tree[k].desc == 0 ? 0 : next(progs[tree[k].desc], k) for k in 1:n],
+        first_halo_in_fof=first.(fofs),
+        next_halo_in_fof=[next(fofs[k], k) for k in 1:n],
+    )
+end
+
+# The indices of the nodes of a tree in the order of SubLink, and the last progenitor of each node in this order.
+function _depth_first(tree, links)
+    order = Int[]
+    last_progenitor = zeros(Int, length(tree))
+    function visit(k)
+        push!(order, k)
+        prog = links.first_progenitor[k]
+        while prog != 0
+            visit(prog)
+            prog = links.next_progenitor_sibling[prog]
+        end
+        last_progenitor[k] = last(order)
+    end
+    foreach(visit, findall(node -> node.desc == 0, tree))
+    return order, last_progenitor
+end
+
+# Fields of the nodes that the group catalogs also have.
+function _mock_node_fields(nodes)
+    subs, halos = [mod1(n.id + 1, 5) for n in nodes], [mod1(n.halo + 1, 3) for n in nodes]
+    select(vals, inds) = ndims(vals) == 1 ? vals[inds] : vals[:, inds]
+    fields = Dict{String,Any}(
+        field => select(MOCK_SUBHALOS[field], subs) for
+        field in ("SubhaloMassType", "SubhaloPos", "SubhaloVmax")
+    )
+    fields["GroupPos"] = select(MOCK_HALOS["GroupPos"], halos)
+    fields["SnapNum"] = [n.snap for n in nodes]
+    return fields
+end
+
+# Writes the trees in the formats of SubLink and LHaloTree, and their offsets into the offsets files.
+function write_mocktrees(dir, files)
+    offsets = Dict{Tuple{Int,Int},NTuple{4,Int}}() # row and ID in SubLink, and the location in LHaloTree
+    treedir(name) = mkpath(joinpath(dir, "postprocessing", "trees", name))
+    sublinkstarts = Int[]
+    nrows = 0
+    for (i, trees) in pairs(files)
+        push!(sublinkstarts, nrows)
+        nodes = eltype(first(first(files)))[]
+        ids = Dict(
+            field => Int[] for field in (
+                "SubhaloID",
+                "TreeID",
+                "LastProgenitorID",
+                "FirstProgenitorID",
+                "NextProgenitorID",
+                "DescendantID",
+                "FirstSubhaloInFOFGroupID",
+                "NextSubhaloInFOFGroupID",
+            )
+        )
+        h5open(joinpath(treedir("LHaloTree"), "trees_sf1_099.$(i - 1).hdf5"), "w") do f
+            attributes(create_group(f, "Header"))["NtreesPerFile"] = length(trees)
+            # the redshifts of all snapshots from 0 to 99
+            f["Header/Redshifts"] = [get(MOCK_REDSHIFTS, id, 100.0 - id) for id in 0:99]
+            for (t, tree) in pairs(trees)
+                isempty(tree) && continue
+                links = mock_links(tree)
+                g = create_group(f, "Tree$(t - 1)")
+                for (field, link) in (
+                    "FirstProgenitor" => :first_progenitor,
+                    "Descendant" => :descendant,
+                    "NextProgenitor" => :next_progenitor_sibling,
+                    "FirstHaloInFOFGroup" => :first_halo_in_fof,
+                    "NextHaloInFOFGroup" => :next_halo_in_fof,
+                )
+                    g[field] = Int32.(links[link] .- 1)
+                end
+                for (field, vals) in _mock_node_fields(tree)
+                    g[field == "SubhaloVmax" ? "SubhaloVMax" : field] =
+                        field == "SnapNum" ? Int32.(vals) : vals
+                end
+                g["SubhaloNumber"] = Int32[n.id for n in tree]
+
+                treeid = 10^10 * i + 10^6 * t
+                order, last_progenitor = _depth_first(tree, links)
+                nodeids = zeros(Int, length(tree))
+                nodeids[order] = treeid .+ (0:(length(tree) - 1))
+                id(k) = k == 0 ? -1 : nodeids[k]
+                append!(ids["SubhaloID"], nodeids[order])
+                append!(ids["TreeID"], fill(treeid, length(tree)))
+                append!(ids["LastProgenitorID"], id.(last_progenitor[order]))
+                append!(ids["FirstProgenitorID"], id.(links.first_progenitor[order]))
+                append!(ids["NextProgenitorID"], id.(links.next_progenitor_sibling[order]))
+                append!(ids["DescendantID"], id.(links.descendant[order]))
+                append!(ids["FirstSubhaloInFOFGroupID"], id.(links.first_halo_in_fof[order]))
+                append!(ids["NextSubhaloInFOFGroupID"], id.(links.next_halo_in_fof[order]))
+                for (j, k) in pairs(order)
+                    offsets[(tree[k].snap, tree[k].id)] = (nrows + length(nodes) + j - 1, i - 1, t - 1, k - 1)
+                end
+                append!(nodes, tree[order])
+            end
+        end
+        h5open(joinpath(treedir("SubLink"), "tree_extended.$(i - 1).hdf5"), "w") do f
+            foreach(field -> f[field] = ids[field], keys(ids))
+            for (field, vals) in _mock_node_fields(nodes)
+                f[field] = field == "SnapNum" ? Int16.(vals) : vals
+            end
+            f["SubfindID"] = Int32[n.id for n in nodes]
+            f["Mass"] = Float32[n.id + n.snap / 100 for n in nodes]
+        end
+        nrows += length(nodes)
+    end
+    # the real directory also has a file with the links to all files
+    touch(joinpath(treedir("SubLink"), "tree_extended.hdf5"))
+    for snap in (98, 99)
+        h5open(joinpath(dir, "postprocessing", "offsets", "offsets_0$snap.hdf5"), "r+") do f
+            locations = [get(offsets, (snap, id), (-1, -1, -1, -1)) for id in 0:4]
+            for name in ("SubLink", "LHaloTree")
+                haskey(f["Subhalo"], name) && delete_object(f["Subhalo"], name)
+            end
+            haskey(f["FileOffsets"], "SubLink") && delete_object(f["FileOffsets"], "SubLink")
+            f["FileOffsets/SubLink"] = sublinkstarts
+            create_group(f["Subhalo"], "SubLink")["RowNum"] = Int32.(getindex.(locations, 1))
+            g = create_group(f["Subhalo"], "LHaloTree")
+            foreach((field, k) -> g[field] = Int32.(getindex.(locations, k)), ("File", "Num", "Index"), 2:4)
+        end
+    end
+    return dir
+end
+
 # Writes the simulation to `dir`, where snapshot 97 has no particle files and no halos, and returns `dir`.
 function write_mockdata(dir)
     for (id, z) in MOCK_REDSHIFTS
         _write_catalog(dir, id, z; empty=(id == 97))
         id == 97 || _write_snapshot(dir, id, z)
     end
+    write_mocktrees(dir, MOCK_TREES)
     return dir
 end

@@ -1,4 +1,5 @@
 using IllustrisReader
+using Random: Xoshiro
 using Test
 using FillArrays: Fill
 using HDF5: attributes, delete_attribute, delete_object, h5open
@@ -166,7 +167,6 @@ end
         @test sprint(show, sim) == sprint(show, MIME("text/plain"), sim) == "Simulation: Box"
         @test isperiodic(sim)
         @test is_cosmological(sim)
-        @test !has_tree(sim)
 
         c = cosmology(sim)
         @test c.h == MOCK_H0
@@ -743,6 +743,262 @@ end
                 get_snapshot(box, 98),
                 :stars,
                 :pos,
+            )
+        end
+    end
+
+    @testset "Merger trees" begin
+        sim = mock_simulation()
+        h0 = MOCK_H0
+        s98, s99 = get_snapshot(sim, 98), get_snapshot(sim, 99)
+
+        @testset "$type" for type in (:sublink, :lhalotree)
+            @test has_tree(sim; type)
+            tree = get_tree(sim; type)
+            @test get_tree(sim; type) === tree
+            node = get_tree_node(tree, Subhalo(s99, 0))
+            @test node == get_tree_node(Halo(s99, 0); type)
+            # a tree that is read again is equal, but the trees of other types and simulations are not
+            IR.clear_cache!(sim)
+            newtree = get_tree(sim; type)
+            @test newtree !== tree
+            @test newtree == tree && hash(newtree) == hash(tree)
+            newnode = get_tree_node(newtree, Subhalo(s99, 0))
+            @test newnode == node && hash(newnode) == hash(node)
+            @test get_tree(sim; type=:sublink) != get_tree(sim; type=:lhalotree)
+            @test get_tree(mock_simulation(); type) != tree
+            @test sprint(show, node) == "Node of subhalo 0 of snapshot 99 in the $(sprint(show, tree))"
+
+            # the subhalos of the nodes and the links between them
+            nodes = [
+                (n, trees[t], k) for trees in MOCK_TREES for t in eachindex(trees) for
+                (k, n) in pairs(trees[t])
+            ]
+            for (n, mocktree, k) in nodes
+                subhalo = Subhalo(get_snapshot(sim, n.snap), n.id)
+                treenode = get_tree_node(tree, subhalo)
+                @test get_subhalo(treenode) == subhalo
+                links = mock_links(mocktree)
+                for f in (
+                    first_progenitor,
+                    descendant,
+                    next_progenitor_sibling,
+                    first_halo_in_fof,
+                    next_halo_in_fof,
+                )
+                    link = links[nameof(f)][k]
+                    linked = f(treenode)
+                    @test isnothing(linked) == iszero(link)
+                    iszero(link) && continue
+                    @test (get_snapshotid(linked), get_subhalo(linked).id) ==
+                          (mocktree[link].snap, mocktree[link].id)
+                end
+            end
+            @test first_progenitor(Subhalo(s99, 3); type) == Subhalo(s98, 3)
+            @test collect(direct_progenitors(Subhalo(s99, 0); type)) == [Subhalo(s98, 0), Subhalo(s98, 2)]
+            @test isnothing(first_progenitor(Subhalo(s99, 2); type))
+            # the other subhalos of the halo are not among the nodes in the tree, which fof=true would require
+            @test collect(halos_in_fof(node)) == [get_tree_node(tree, Subhalo(s99, id)) for id in 0:2]
+            @test prev_halo_in_fof(get_tree_node(tree, Subhalo(s99, 2))) ==
+                  get_tree_node(tree, Subhalo(s99, 1))
+
+            # the names of the subhalos have precedence over the ones of the halos
+            prog = first_progenitor(node)
+            @test read_prop(prog, :pos; units=:sim) == MOCK_SUBHALOS["SubhaloPos"][:, 1]
+            @test read_prop(prog, :pos) ≈ MOCK_SUBHALOS["SubhaloPos"][:, 1] ./ (2h0)
+            @test read_prop(prog, :GroupPos; units=:comoving, unitful=true) ≈
+                  MOCK_HALOS["GroupPos"][:, 1] ./ h0 .* u"kpc"
+            @test read_prop(prog, :vmax) == 200
+            @test read_prop(prog, :SubhaloMassType)[:stars] ≈ 1e10 / h0
+            @test has_prop(node, :vmax) && has_prop(node, :GroupPos)
+            # the config has the property, but not the tree; the halos have the same name for another field
+            @test !has_prop(node, :vel) && !has_prop(node, :unknown)
+            @test_throws "have no property :unknown" read_prop(node, :unknown)
+            @test_throws "have no property :msub" read_prop([node, prog], :msub)
+
+            columns = read_tree(Subhalo(s98, 2), [:vmax, :pos]; type, ids=true)
+            @test Set(zip(columns.snapshotid, columns.subhaloid)) == Set([(99, 0), (98, 0), (98, 2)])
+            @test get_subhalo(get_tree_node(columns, Subhalo(s98, 2))) == Subhalo(s98, 2)
+            @test length(read_tree(Halo(s99, 1), [:vmax]; type, relations=())) == 2
+            @test_throws "first_halo_in_fof cannot be read as columns" read_tree(
+                Subhalo(s98, 2),
+                [:vmax];
+                type,
+                relations=(:first_progenitor, :first_halo_in_fof),
+            )
+            @test_throws "the subhalo 4 of Snapshot 98 of Box is not in the" get_tree_node(
+                tree,
+                Subhalo(s98, 4),
+            )
+            @test_throws "the subhalo ID 5 is outside of the IDs 0:4" get_tree_node(tree, Subhalo(s99, 5))
+            other = IllustrisSimulation(write_mockdata(realtempdir()); name="Other")
+            @test_throws "is not a snapshot of the simulation" get_tree_node(
+                tree,
+                Subhalo(get_snapshot(other, 99), 0),
+            )
+            @test_throws "no nodes" read_prop(typeof(node)[], :pos)
+            @test_throws "nodes of the same merger tree" CRB.read_prop_simunits(
+                [node, get_tree_node(Subhalo(get_snapshot(other, 99), 0); type)],
+                :pos,
+            )
+        end
+
+        @testset "Properties of SubLink" begin
+            node = get_tree_node(Subhalo(s99, 3))
+            @test read_prop(node, :tree_mass; units=:sim) == 3.99f0
+            @test read_prop(node, :tree_mass) ≈ 3.99f0 * 1e10 / h0
+            @test read_prop(node, :SnapNum) == 99
+            @test !has_prop(get_tree_node(Subhalo(s99, 3); type=:lhalotree), :tree_mass)
+        end
+
+        @testset "Redshifts of the snapshots" begin
+            dir = write_mockdata(realtempdir())
+            box = IllustrisSimulation(dir; name="Box")
+            lhalotree = joinpath(dir, "postprocessing", "trees", "LHaloTree")
+            files = readdir(lhalotree; join=true)
+            position() = read_prop(first_progenitor(get_tree_node(Subhalo(get_snapshot(box, 99), 0))), :pos)
+            pos = MOCK_SUBHALOS["SubhaloPos"][:, 1] ./ (2h0)
+            # only the header of the last snapshot is read
+            @test position() ≈ pos
+            @test isnothing(IR._cached_value(IR._cache(box).params, 98))
+            h5open(f -> f["Header/Redshifts"][100] = 0.1, first(files), "r+")
+            IR.clear_cache!(box)
+            @test_throws "do not have the redshift 0.0 of the Snapshot 99 of Box at the index 100" position()
+            # the headers of the snapshots are read without LHaloTree
+            foreach(rm, files)
+            IR.clear_cache!(box)
+            @test position() ≈ pos
+            @test IR._cached_value(IR._cache(box).params, 98).z == 1
+        end
+
+        @testset "Random trees with small blocks" begin
+            dir = write_mockdata(realtempdir())
+            rng = Xoshiro(1)
+            # the descendants of nodes are nodes of a later snapshot, which come before them
+            function random_tree(n)
+                nodes = [(; snap=99, id=0, desc=0, halo=0)]
+                for k in 2:n
+                    desc = rand(rng, 0:(k - 1))
+                    desc != 0 && nodes[desc].snap == 60 && (desc = 0)
+                    snap = desc == 0 ? 99 : rand(rng, max(60, nodes[desc].snap - 2):(nodes[desc].snap - 1))
+                    push!(nodes, (; snap, id=10 + k, desc, halo=rand(rng, 0:3)))
+                end
+                return nodes
+            end
+            files = [[random_tree(rand(rng, 1:200)) for _ in 1:3] for _ in 1:3]
+            write_mocktrees(dir, files)
+            box = IllustrisSimulation(dir; name="Box")
+            key(n) =
+                isnothing(n) ? nothing : (get_snapshotid(n), CRB.get_tree_subhalo_identifiers(n).subhaloid)
+            for format in (IR._SUBLINK, IR._LHALOTREE)
+                tree = IR._open_tree(box, format; nrows=7, maxblocks=3)
+                for (i, trees) in pairs(files)
+                    start = 0
+                    for (t, mocktree) in pairs(trees)
+                        links = mock_links(mocktree)
+                        order, _ = _depth_first(mocktree, links)
+                        # the row of each node
+                        rows = format === IR._SUBLINK ? start .+ invperm(order) : eachindex(mocktree)
+                        group = format === IR._SUBLINK ? 0 : t - 1
+                        nodes = [IR.IllustrisMergerTreeNode(tree, i - 1, group, row) for row in rows]
+                        for f in (
+                            first_progenitor,
+                            descendant,
+                            next_progenitor_sibling,
+                            first_halo_in_fof,
+                            next_halo_in_fof,
+                        )
+                            @test all(
+                                k -> f(nodes[k]) == get(nodes, links[nameof(f)][k], nothing),
+                                eachindex(nodes),
+                            )
+                        end
+                        @test key.(nodes) == [(n.snap, n.id) for n in mocktree]
+                        @test length(tree.blocks.blocks) <= 3
+                        # the last descendant and its progenitors are the ones of the default method
+                        k = rand(rng, eachindex(nodes))
+                        treenodes = nodes_in_tree(nodes[k])
+                        @test treenodes ==
+                              invoke(nodes_in_tree, Tuple{CRB.AbstractSimulationMergerTreeNode}, nodes[k])
+                        # the values of several nodes in any order
+                        inds = rand(rng, eachindex(nodes), 20)
+                        @test CRB.read_prop_simunits(nodes[inds], :pos) ==
+                              MOCK_SUBHALOS["SubhaloPos"][:, [mod1(mocktree[i].id + 1, 5) for i in inds]]
+                        start += length(mocktree)
+                    end
+                end
+            end
+        end
+
+        @testset "CosmoReaderBase interface" begin
+            CRB.test_interface(
+                sim;
+                snapshotid=98,
+                typeprops=[:gas => [:mass]],
+                haloid=0,
+                subhaloid=2,
+                nodeprops=[:vmax, :pos, :GroupPos, :SubhaloMassType],
+            )
+        end
+
+        @testset "Missing or inconsistent files" begin
+            dir = write_mockdata(realtempdir())
+            trees = joinpath(dir, "postprocessing", "trees")
+            box = IllustrisSimulation(dir; name="Box")
+            subhalo = Subhalo(get_snapshot(box, 99), 0)
+            @test_throws "has to be :sublink or :lhalotree, but is :other" get_tree(box; type=:other)
+            offsets = joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5")
+            h5open(f -> f["Subhalo/SubLink/RowNum"][1] = 1, offsets, "r+")
+            @test_throws "the offsets of the subhalo 0 of Snapshot 99 of Box are those of the" get_tree_node(
+                subhalo,
+            )
+            h5open(f -> f["Subhalo/SubLink/RowNum"][1] = 100, offsets, "r+")
+            @test_throws "the row 95 is after the last row of the SubLink merger tree" get_tree_node(subhalo)
+            smallblocks = IR._open_tree(box, IR._SUBLINK; nrows=2)
+            @test_throws "the row 95 is after the last row of the SubLink merger tree" get_tree_node(
+                smallblocks,
+                subhalo,
+            )
+            h5open(f -> f["Subhalo/LHaloTree/File"][1] = 7, offsets, "r+")
+            @test_throws "has no file with the number 7" get_tree_node(subhalo; type=:lhalotree)
+            rm(joinpath(trees, "SubLink", "tree_extended.1.hdf5"))
+            IR.clear_cache!(box)
+            @test_throws "are for 2 files, but it has the files with the numbers [0]" get_tree_node(subhalo)
+            h5open(f -> f["FileOffsets/SubLink"][:] = [6, 0], offsets, "r+")
+            touch(joinpath(trees, "SubLink", "tree_extended.1.hdf5"))
+            IR.clear_cache!(box)
+            @test_throws "are not sorted from 0" get_tree_node(subhalo)
+            h5open(
+                f -> f["FirstProgenitorID"][1] = 10,
+                joinpath(trees, "SubLink", "tree_extended.0.hdf5"),
+                "r+",
+            )
+            node = IR.IllustrisMergerTreeNode(get_tree(box), 0, 0, 1)
+            @test_throws "FirstProgenitorID of the SubLink merger tree links to nodes outside" descendant(
+                node,
+            )
+            h5open(f -> delete_object(f, "Subhalo/SubLink"), offsets, "r+")
+            @test_throws "has no offsets of the SubLink merger tree" get_tree_node(subhalo)
+            rm(offsets)
+            @test_throws "requires the offsets file" get_tree_node(subhalo)
+            rm(joinpath(trees, "SubLink"); recursive=true)
+            IR.clear_cache!(box)
+            @test !has_tree(box) && has_tree(box; type=:lhalotree)
+            @test_throws "has no files of the SubLink merger tree" get_tree(box)
+
+            # links that are inconsistent with the order of the rows
+            dir = write_mockdata(realtempdir())
+            file = joinpath(dir, "postprocessing", "trees", "SubLink", "tree_extended.0.hdf5")
+            h5open(f -> f["NextProgenitorID"][2] = f["SubhaloID"][5], file, "r+")
+            box = IllustrisSimulation(dir; name="Box")
+            @test_throws "to the row 5 outside of its tree" read_tree(
+                Subhalo(get_snapshot(box, 99), 0),
+                [:vmax],
+            )
+            h5open(f -> f["FirstSubhaloInFOFGroupID"][1] = -1, file, "r+")
+            IR.clear_cache!(box)
+            @test_throws "has no first subhalo in its halo" first_halo_in_fof(
+                get_tree_node(Subhalo(get_snapshot(box, 99), 0)),
             )
         end
     end

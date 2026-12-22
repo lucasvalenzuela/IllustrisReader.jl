@@ -103,6 +103,8 @@ mutable struct IllustrisCache
     const catalogs::CacheDict{Int,CatalogStarts}
     const particles::CacheDict{Int,ParticleInfo}
     const emptyfields::CacheDict{Tuple{Int,String,String},Any}
+    # the merger trees by their type
+    const trees::CacheDict{Symbol,Any}
 end
 
 IllustrisCache() = IllustrisCache(
@@ -114,6 +116,7 @@ IllustrisCache() = IllustrisCache(
     CacheDict{Int,CatalogStarts}(),
     CacheDict{Int,ParticleInfo}(),
     CacheDict{Tuple{Int,String,String},Any}(),
+    CacheDict{Symbol,Any}(),
 )
 
 Base.show(io::IO, ::IllustrisCache) = print(io, "IllustrisCache()")
@@ -125,5 +128,6 @@ function _clear!(cache::IllustrisCache)
     empty!(cache.catalogs)
     empty!(cache.particles)
     empty!(cache.emptyfields)
+    empty!(cache.trees)
     return cache
 end
