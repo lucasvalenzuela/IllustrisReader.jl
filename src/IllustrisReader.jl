@@ -8,8 +8,9 @@ using CosmoReaderBase.ConfigManager
 @reexport using CosmoParticles
 using Cosmology: Cosmology, cosmology
 using FillArrays: Fill
-using HDF5: HDF5, attributes, h5open
+using HDF5: HDF5, attributes, create_group, h5open
 using NamedRowArrays: NamedRowArray
+using PrecompileTools: @compile_workload, @setup_workload
 @reexport using Unitful, UnitfulAstro
 
 export IllustrisSimulation, IllustrisReaderConfig, IllustrisSnapshot
@@ -30,5 +31,6 @@ include("halos.jl")
 include("particles.jl")
 include("mergertrees.jl")
 include("runs.jl")
+include("precompile.jl")
 
 end
