@@ -1,0 +1,46 @@
+```@meta
+CurrentModule = IllustrisReader
+```
+
+# Reference
+
+## Simulations and configs
+
+```@docs
+TNG50
+TNG100
+TNG300
+IllustrisSimulation
+IllustrisReaderConfig
+Cosmology.cosmology(::IllustrisSimulation)
+IllustrisReader.get_tng_dir
+IllustrisReader.clear_cache!
+IllustrisReader.clear_runs!
+```
+
+## Default configs
+
+```@docs
+IllustrisReader.default_particle_types
+IllustrisReader.default_particle_config
+IllustrisReader.default_halo_config
+IllustrisReader.default_subhalo_config
+```
+
+## Snapshot functions
+
+```@docs
+IllustrisSnapshot
+has_snapdata
+has_subdata
+CosmoParticles.redshift(::IllustrisSnapshot)
+```
+
+## Merger tree functions and types
+
+```@docs
+CosmoReaderBase.has_tree(::IllustrisSimulation)
+CosmoReaderBase.get_tree(::IllustrisSimulation)
+IllustrisReader.IllustrisMergerTree
+IllustrisReader.IllustrisMergerTreeNode
+```
