@@ -144,7 +144,7 @@ end
     @testset "Config" begin
         types = IR.default_particle_types()
         config = IllustrisReaderConfig(; name="Box", particle_types=types)
-        @test particle_types(config) == [:gas, :dm, :tracers, :stars, :bh]
+        @test particle_types(config) == [:gas, :dm, :tracers, :stars, :wind, :bh]
         # the config holds a copy
         delete!(types, :bh)
         @test haskey(config.particle_types, :bh)
@@ -437,9 +437,14 @@ end
         h0 = MOCK_H0
         s = get_snapshot(sim, 98) # z = 1
         a = 1 / 2
-        types = [:gas => 0, :dm => 1, :stars => 4, :bh => 5]
+        types = [:gas => 0, :dm => 1, :stars => 4, :wind => 4, :bh => 5]
         data = Dict(type => mock_particles(t) for (type, t) in types)
         lentypes = (Halo => MOCK_HALOS["GroupLenType"], Subhalo => MOCK_SUBHALOS["SubhaloLenType"])
+        # the indices of `inds` that belong to the particle type, for the types that share the type in the files
+        iswind = data[:stars]["GFM_StellarFormationTime"] .<= 0
+        of_type(type, inds) =
+            type === :stars ? filter(i -> !iswind[i], inds) :
+            type === :wind ? filter(i -> iswind[i], inds) : inds
         # the 1-based indices of the particles of the halo in the snapshot
         function halo_inds(h, t)
             starts = _mock_halo_starts()[h isa Halo ? 1 : 2]
@@ -452,7 +457,8 @@ end
             pc = read_particles(s, [type => props for (type, _) in types]; units=:sim)
             @test CRB.get_units(pc) == (; units=:sim, unitful=false)
             for (type, _) in types, prop in props
-                @test pc[type][prop] == data[type][String(prop)]
+                vals = data[type][String(prop)]
+                @test pc[type][prop] == selectdim(vals, ndims(vals), of_type(type, axes(vals, ndims(vals))))
                 @test eltype(pc[type][prop]) == eltype(data[type][String(prop)])
             end
             pc = read_particles(
@@ -473,7 +479,7 @@ end
 
         @testset "All properties" begin
             pc = read_particles(s)
-            @test issetequal(keys(pc), [:gas, :dm, :tracers, :stars, :bh])
+            @test issetequal(keys(pc), [:gas, :dm, :tracers, :stars, :wind, :bh])
             @test issetequal(keys(pc.gas), [:pos, :id, :vel, :mass, :GFM_Metals, :rho])
             @test issetequal(keys(pc.dm), [:pos, :id, :vel, :mass])
             @test pc.tracers.TracerID == 3001:3007
@@ -541,18 +547,53 @@ end
             h = H(s, id)
             props = [:Coordinates, :ParticleIDs]
             pc = CRB.read_halo_particles(h, [type => props for (type, _) in types]; units=:sim, unitful=false)
-            ids = UInt64[]
             for (type, t) in types
-                inds = halo_inds(h, t)
+                inds = of_type(type, halo_inds(h, t))
                 @test pc[type].ParticleIDs == data[type]["ParticleIDs"][inds]
                 @test pc[type].Coordinates == data[type]["Coordinates"][:, inds]
-                append!(ids, data[type]["ParticleIDs"][inds])
             end
+            # including the wind particles, in the order of the files
+            ids = reduce(
+                vcat,
+                [data[type]["ParticleIDs"][halo_inds(h, t)] for (type, t) in types if type !== :wind],
+            )
             @test read_particle_ids(h) == ids
-            @test ids isa Vector{UInt64}
+            @test read_particle_ids(h) isa Vector{UInt64}
             # reading by halo is the same as selecting the particles by their IDs
             byids = read_particles(s, [:gas => [:id]], ids)
             @test read_particles!(h, [:gas => [:id]]).gas.id == byids.gas.id
+        end
+
+        @testset "Wind particles" begin
+            masses, times = data[:stars]["Masses"], data[:stars]["GFM_StellarFormationTime"]
+            pc = read_particles(s, [:wind => [:mass], :gas => [:id], :stars => [:mass, :a_form]]; units=:sim)
+            @test pc.wind.mass == masses[[2, 9, 12, 15]]
+            @test pc.stars.mass == masses[setdiff(1:15, [2, 9, 12, 15])]
+            @test all(>(0), pc.stars.a_form)
+            # the formation times are only returned on request
+            @test only(keys(pc.wind)) == :mass
+            @test pc.gas.id == data[:gas]["ParticleIDs"]
+            @test read_particles(s, :wind, :a_form).wind.a_form == times[[2, 9, 12, 15]]
+            ids = data[:stars]["ParticleIDs"]
+            pc = read_particles(s, [:stars => [:id], :wind => [:id]], ids[[1, 2, 3]])
+            @test (pc.stars.id, pc.wind.id) == (ids[[1, 3]], ids[[2]])
+            # only stars, only wind particles, and neither
+            pc = read_particles(s, [:stars => [:id], :wind => [:id]], ids[[1]])
+            @test (pc.stars.id, pc.wind.id) == (ids[[1]], [])
+            pc = read_particles(s, [:stars => [:id], :wind => [:id]], ids[[2]])
+            @test (pc.stars.id, pc.wind.id) == ([], ids[[2]])
+            pc = read_particles(s, [:stars => [:id], :wind => [:id]], [0])
+            @test isempty(pc.stars.id) && isempty(pc.wind.id)
+            @test pc.stars.id !== pc.wind.id
+            types = IR.default_particle_types()
+            ConfigManager.add_particle_type!(types, "PartType2", :wind, 3)
+            @test_throws "the particle type :wind cannot be" IllustrisReaderConfig(;
+                name="Box",
+                particle_types=types,
+            )
+            types = delete!(IR.default_particle_types(), :stars)
+            @test particle_types(IllustrisReaderConfig(; name="Box", particle_types=types)) ==
+                  [:gas, :dm, :tracers, :bh]
         end
 
         @testset "Halo at the border of the box" begin
@@ -578,7 +619,7 @@ end
             CRB.test_interface(
                 sim;
                 snapshotid=98,
-                typeprops=[:dm => [:mass], :gas => [:vel, :GFM_Metals]],
+                typeprops=[:dm => [:mass], :gas => [:vel, :GFM_Metals], :stars => [:mass], :wind => [:mass]],
                 haloid=1,
                 subhaloid=1,
                 haloprops=[:mtot, :GroupLenType],
@@ -672,6 +713,10 @@ end
             @test isempty(keys(read_particles(get_snapshot(box, 98), :stars).stars))
             remove_stars(99)
             IR.clear_cache!(box)
+            # as in simulations without baryons
+            pc = read_particles(get_snapshot(box, 98))
+            @test isempty(keys(pc.stars)) && isempty(keys(pc.wind))
+            @test !isempty(pc.gas.id)
             @test_throws "has no :stars particles, and neither has Snapshot 99" read_particles(
                 get_snapshot(box, 98),
                 :stars,

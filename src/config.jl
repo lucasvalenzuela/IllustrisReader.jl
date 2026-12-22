@@ -1,3 +1,7 @@
+# The type in the files of the stars and the wind particles, and the particle type as which the latter are read.
+const _STARS = "PartType4"
+const _WIND = :wind
+
 """
     IllustrisReaderConfig(; name, kwargs...)
 
@@ -45,6 +49,12 @@ struct IllustrisReaderConfig <: AbstractCosmoReaderConfig
                 "the particle config has to have the positions :pos, whose units are also those of the box",
             ),
         )
+        haskey(particle_types, _WIND) && throw(
+            ArgumentError(
+                "the particle type :wind cannot be in the particle types, since it is added for the wind particles " *
+                "of the type $_STARS",
+            ),
+        )
         return new(
             name,
             copy(particle_types),
@@ -56,7 +66,14 @@ struct IllustrisReaderConfig <: AbstractCosmoReaderConfig
     end
 end
 
-CosmoReaderBase.particle_types(config::IllustrisReaderConfig) =
+function CosmoReaderBase.particle_types(config::IllustrisReaderConfig)
+    types = _file_types(config)
+    i = findfirst(type -> config.particle_types[type] == _STARS, types)
+    return isnothing(i) ? types : insert!(types, i + 1, _WIND)
+end
+
+# The particle types in the files, of which the type `_STARS` includes the wind particles.
+_file_types(config::IllustrisReaderConfig) =
     sort!(collect(keys(config.particle_types.identifiers)); by=t -> particleindex(config.particle_types, t))
 CosmoReaderBase.particle_properties(config::IllustrisReaderConfig) =
     ConfigManager.properties(config.particle_config)

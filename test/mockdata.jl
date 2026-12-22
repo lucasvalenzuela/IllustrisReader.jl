@@ -87,6 +87,11 @@ function mock_particles(t)
     )
     t == 1 || (fields["Masses"] = Float32.(1 .+ (1:n) ./ 100))
     t in (0, 4) && (fields["GFM_Metals"] = Float32[e / 10 + k / 1000 for e in 1:10, k in 1:n])
+    # the wind particles have formation times of at most 0
+    t == 4 && (
+        fields["GFM_StellarFormationTime"] =
+            Float32[k in (2, 9) ? -0.5 : k in (12, 15) ? 0 : 0.4 for k in 1:n]
+    )
     t == 0 && (fields["Density"] = Float32.(1:n))
     # a field that is not in the config
     t == 0 && (fields["UnknownField"] = Float32.(1:n))

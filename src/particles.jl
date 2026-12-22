@@ -5,6 +5,9 @@
 # The particle type of the Monte Carlo tracers, which have the IDs TracerID instead of ParticleIDs.
 const _TRACERS = "PartType3"
 
+# The field that is positive for stars and at most 0 for wind particles, which have the same type in the files.
+const _FORMATION_TIME = "GFM_StellarFormationTime"
+
 _particle_info(s::IllustrisSnapshot) =
     _cached!(() -> _read_particle_info(s), _cache(get_simulation(s)).particles, s.id)
 
@@ -44,7 +47,8 @@ end
 
 
 # The properties `props` of a particle type to read from the snapshot. `propfields` are their fields, and `fields` the
-# ones to read, without the masses if all particles of the type have the mass `mass` in the header.
+# ones to read, without the masses if all particles of the type have the mass `mass` in the header. `wind` is whether
+# the wind particles or the stars of the type in the files are requested, or `nothing` for all particles.
 struct ParticleRequest
     type::Symbol
     group::String
@@ -53,20 +57,23 @@ struct ParticleRequest
     propfields::Vector{String}
     fields::Vector{String}
     mass::Union{Nothing,Float64}
+    wind::Union{Nothing,Bool}
 end
 
 _particle_config(s::IllustrisSnapshot) = _property_config(s, AbstractParticles)
 
-function _particle_types(s::IllustrisSnapshot, type::Symbol)
+# The name of the particle type in the files and its index.
+function _file_type(s::IllustrisSnapshot, type::Symbol)
     config = CosmoReaderBase.get_config(get_simulation(s))
     types = config.particle_types
-    haskey(types, type) || throw(
+    type in CosmoReaderBase.particle_types(config) || throw(
         ArgumentError(
             "the particle type :$type is not in the config of the simulation, whose particle types are " *
             join(repr.(CosmoReaderBase.particle_types(config)), ", "),
         ),
     )
-    return types
+    filetype = type === _WIND ? particleidentifier(types, _STARS) : type
+    return types[filetype], particleindex(types, filetype)
 end
 
 function ParticleRequest(s::IllustrisSnapshot, type::Symbol, props)
@@ -76,15 +83,15 @@ function ParticleRequest(s::IllustrisSnapshot, type::Symbol, props)
             "of :$type are $(repr(props))",
         ),
     )
-    types = _particle_types(s, type)
-    index = particleindex(types, type)
+    group, index = _file_type(s, type)
     c = _particle_config(s)
     propfields = String[_field(c, prop) for prop in props]
     fields = unique(propfields)
     tablemass = _particle_info(s).masses[index]
     mass = "Masses" in fields && !iszero(tablemass) ? tablemass : nothing
     isnothing(mass) || filter!(!=("Masses"), fields)
-    return ParticleRequest(type, types[type], index, collect(Symbol, props), propfields, fields, mass)
+    wind = group == _STARS ? type === _WIND : nothing
+    return ParticleRequest(type, group, index, collect(Symbol, props), propfields, fields, mass, wind)
 end
 
 function _particle_requests(s::IllustrisSnapshot, typeprops)
@@ -94,6 +101,37 @@ function _particle_requests(s::IllustrisSnapshot, typeprops)
 end
 
 _starts(s::IllustrisSnapshot, r::ParticleRequest) = _particle_info(s).starts[r.index]
+
+# The values of the fields of each request and the numbers of particles. `read` returns them for requests of all particles
+# of a type in the files. Stars and wind particles are read together, with the formation times that tell them apart.
+function _read_requests(read, s::IllustrisSnapshot, requests)
+    both = findall(r -> !isnothing(r.wind), requests)
+    isempty(both) && return read(requests)
+    r = requests[first(both)]
+    fields = unique(reduce(vcat, [requests[k].fields for k in both]))
+    # the formation times are not needed without particles, in which case the simulation might not have them
+    iszero(last(_starts(s, r))) || union!(fields, (_FORMATION_TIME,))
+    merged = ParticleRequest(r.type, r.group, r.index, Symbol[], String[], fields, nothing, nothing)
+    others = setdiff(eachindex(requests), both)
+    readvals, readnumbers = read([requests[others]; merged])
+
+    vals = Vector{Dict{String,Any}}(undef, length(requests))
+    numbers = zeros(Int, length(requests))
+    vals[others] = readvals[1:(end - 1)]
+    numbers[others] = readnumbers[1:(end - 1)]
+    v, n = last(readvals), last(readnumbers)
+    iswind = iszero(n) ? falses(0) : v[_FORMATION_TIME] .<= 0
+    for k in both
+        inds = findall(==(requests[k].wind), iswind)
+        numbers[k] = length(inds)
+        # the values are only copied if a part of them is selected
+        keep = !iszero(n) && length(inds) == n
+        vals[k] = Dict{String,Any}(
+            field => keep ? v[field] : _select(v[field], inds) for field in requests[k].fields
+        )
+    end
+    return vals, numbers
+end
 
 # The dataset `field` of the particles in the file `f`, which has `n` particles of the type.
 function _dataset(f, s::IllustrisSnapshot, r::ParticleRequest, field, n)
@@ -133,7 +171,8 @@ function _empty_field(s::IllustrisSnapshot, r::ParticleRequest, field)
     return copy(vals)
 end
 
-# The values of the fields of each request for the particles in `ranges`, the 1-based ranges in the snapshot.
+# The values of the fields of each request and the numbers of particles, for the particles in `ranges`, the 1-based ranges
+# in the snapshot.
 function _read_ranges(s::IllustrisSnapshot, requests, ranges)
     vals = [Dict{String,Any}() for _ in requests]
     for i in 1:_number_of_files(s)
@@ -165,7 +204,7 @@ function _read_ranges(s::IllustrisSnapshot, requests, ranges)
     for (r, range, v) in zip(requests, ranges, vals), field in r.fields
         isempty(range) && (v[field] = _empty_field(s, r, field))
     end
-    return vals
+    return vals, length.(ranges)
 end
 
 _number_of_files(s::IllustrisSnapshot) = length(first(_particle_info(s).starts)) - 1
@@ -248,13 +287,14 @@ function CosmoReaderBase.read_particles(
 )
     CosmoReaderBase.assert_unit_type(units)
     requests = _particle_requests(s, typeprops)
-    ranges = UnitRange{Int}[1:last(_starts(s, r)) for r in requests]
-    vals = _read_ranges(s, requests, ranges)
-    return _particle_collection(s, requests, vals, length.(ranges); units, unitful)
+    vals, numbers = _read_requests(s, requests) do rs
+        _read_ranges(s, rs, UnitRange{Int}[1:last(_starts(s, r)) for r in rs])
+    end
+    return _particle_collection(s, requests, vals, numbers; units, unitful)
 end
 
 function CosmoReaderBase.read_particles(s::IllustrisSnapshot, type::Symbol; kwargs...)
-    _particle_types(s, type)
+    _file_type(s, type)
     return _read_all_properties(s, [type]; kwargs...)
 end
 
@@ -294,8 +334,9 @@ function CosmoReaderBase.read_particles(
         throw(ArgumentError("the IDs of the particles have to be integers, but are $(repr(ids))"))
     idset = Set(ids)
     requests = _particle_requests(s, typeprops)
-    vals, numbers = _read_selected(s, requests, _particle_config(s)[:id]) do fileids
-        findall(in(idset), fileids)
+    idfield = _particle_config(s)[:id]
+    vals, numbers = _read_requests(s, requests) do rs
+        _read_selected(fileids -> findall(in(idset), fileids), s, rs, idfield)
     end
     return _particle_collection(s, requests, vals, numbers; units, unitful)
 end
@@ -340,7 +381,9 @@ function CosmoReaderBase.read_particles_in_cuboid(
     boxsize = _params(s).boxsize
     posfield = c[:pos]
     requests = _particle_requests(s, typeprops)
-    vals, numbers = _read_selected(pos -> _inds_in_cuboid(pos, lower, upper, boxsize), s, requests, posfield)
+    vals, numbers = _read_requests(s, requests) do rs
+        _read_selected(pos -> _inds_in_cuboid(pos, lower, upper, boxsize), s, rs, posfield)
+    end
     for v in vals
         haskey(v, posfield) && _wrap!(v[posfield], (lower .+ upper) ./ 2, boxsize, shift_to_center)
     end
@@ -404,18 +447,20 @@ function CosmoReaderBase.read_halo_particles(
     s = get_snapshot(halo)
     requests = _particle_requests(s, typeprops)
     typeranges = _particle_ranges(halo)
-    ranges = UnitRange{Int}[typeranges[r.index] for r in requests]
-    vals = _read_ranges(s, requests, ranges)
-    return _particle_collection(s, requests, vals, length.(ranges); units, unitful)
+    vals, numbers = _read_requests(s, requests) do rs
+        _read_ranges(s, rs, UnitRange{Int}[typeranges[r.index] for r in rs])
+    end
+    return _particle_collection(s, requests, vals, numbers; units, unitful)
 end
 
 function CosmoReaderBase.read_particle_ids(halo::_HaloOrSubhalo)
     s = get_snapshot(halo)
-    types = CosmoReaderBase.particle_types(CosmoReaderBase.get_config(get_simulation(s)))
+    # the types in the files, whose stars include the wind particles
+    types = _file_types(CosmoReaderBase.get_config(get_simulation(s)))
     typeranges = _particle_ranges(halo)
     requests = ParticleRequest[ParticleRequest(s, type, [:id]) for type in types]
     filter!(r -> r.group != _TRACERS && !isempty(typeranges[r.index]), requests)
-    vals = _read_ranges(s, requests, UnitRange{Int}[typeranges[r.index] for r in requests])
+    vals, _ = _read_ranges(s, requests, UnitRange{Int}[typeranges[r.index] for r in requests])
     ids = [v[only(r.fields)] for (r, v) in zip(requests, vals)]
     return isempty(ids) ? UInt64[] : _join(identity.(ids))
 end
