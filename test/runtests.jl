@@ -1329,6 +1329,14 @@ end
             h5open(f -> f["Subhalo/SubLink_gal/RowNum"][3] = -1, offsets, "r+")
             subhalo = Subhalo(get_snapshot(IllustrisSimulation(dir; name="Box"), 99), 2)
             @test isnothing(first_progenitor(subhalo))
+            @test has_tree_node(subhalo) === true
+            @test has_tree_node(subhalo; type=:lhalotree)
+            @test has_tree_node(subhalo; type=:sublink_gal) === false
+            @test !has_tree_node(get_tree(get_simulation(get_snapshot(subhalo)); type=:sublink_gal), subhalo)
+            @test has_tree_node(Halo(get_snapshot(subhalo), 0); type=:sublink_gal)
+            @test_throws "the subhalo ID 5 is outside of the IDs 0:4" has_tree_node(
+                Subhalo(get_snapshot(subhalo), 5),
+            )
             @test_throws "the subhalo 2 of Snapshot 99 of Box is not in the SubLink_gal" first_progenitor(
                 subhalo;
                 type=:sublink_gal,
@@ -1381,6 +1389,7 @@ end
             rm(offsets)
             IR.clear_cache!(box)
             @test_throws "require the file" get_tree_node(subhalo)
+            @test_throws "require the file" has_tree_node(subhalo)
             rm(joinpath(trees, "SubLink"); recursive=true)
             IR.clear_cache!(box)
             @test !has_tree(box) && has_tree(box; type=:lhalotree)

@@ -356,12 +356,12 @@ end
 CosmoReaderBase.get_tree_subhalo_identifiers(n::IllustrisMergerTreeNode) = (; subhaloid=_subhaloid(n))
 
 
+CosmoReaderBase.has_tree_node(tree::IllustrisMergerTree, subhalo::Subhalo{<:IllustrisSnapshot}) =
+    !isnothing(_node_location(tree, subhalo))
+
 function CosmoReaderBase.get_tree_node(tree::IllustrisMergerTree, subhalo::Subhalo{<:IllustrisSnapshot})
     s = get_snapshot(subhalo)
-    get_simulation(s) == tree.simulation ||
-        throw(ArgumentError("$s is not a snapshot of the simulation of the $tree"))
-    _check_id(subhalo.id, last(_starts(s, Subhalo)), Subhalo, s)
-    location = _node_location(tree, s, subhalo.id)
+    location = _node_location(tree, subhalo)
     isnothing(location) && throw(ArgumentError("the subhalo $(subhalo.id) of $s is not in the $tree"))
     node = IllustrisMergerTreeNode(tree, location...)
     # the offsets have to be the ones of the files of the tree
@@ -371,8 +371,12 @@ function CosmoReaderBase.get_tree_node(tree::IllustrisMergerTree, subhalo::Subha
 end
 
 # The number of the file, the number of the tree in it, and the row of the node of the subhalo, or `nothing`.
-function _node_location(tree::IllustrisMergerTree, s::IllustrisSnapshot, id)
-    value(field) = Int(_offsets_value(s, "Subhalo/$(tree.format.name)/$field", id))
+function _node_location(tree::IllustrisMergerTree, subhalo::Subhalo{<:IllustrisSnapshot})
+    s = get_snapshot(subhalo)
+    get_simulation(s) == tree.simulation ||
+        throw(ArgumentError("$s is not a snapshot of the simulation of the $tree"))
+    _check_id(subhalo.id, last(_starts(s, Subhalo)), Subhalo, s)
+    value(field) = Int(_offsets_value(s, "Subhalo/$(tree.format.name)/$field", subhalo.id))
     if tree.format.issublink
         row = value("RowNum")
         row < 0 && return nothing

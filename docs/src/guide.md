@@ -270,6 +270,17 @@ properties, because these come from the merger tree and not from the group catal
 [Quick Start](@extref CosmoReaderBase Working-with-Merger-Trees) of CosmoReaderBase introduces all functions for merger
 trees.
 
+Some subhalos, mostly small ones, are not in the merger tree. Functions like `get_tree_node` and `first_progenitor` throw
+an error for them, so check with `has_tree_node` when you go through many subhalos:
+```julia
+for id in 0:999
+    subhalo = Subhalo(snapshot, id)
+    has_tree_node(subhalo) || continue
+    masses = read_prop(main_branch(get_tree_node(subhalo)), :smst)[:stars, :]
+    # ...
+end
+```
+
 There are up to three merger trees, which you choose with the keyword argument `type`, e.g.,
 `first_progenitor(subhalo; type=:lhalotree)`:
 - `:sublink` (the default) follows the dark matter of the subhalos.
