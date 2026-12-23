@@ -4,6 +4,7 @@
 
 # The particle type of the Monte Carlo tracers, which have the IDs TracerID instead of ParticleIDs.
 const _TRACERS = "PartType3"
+const _TRACERS_INDEX = 4
 
 # The field that is positive for stars and at most 0 for wind particles, which have the same type in the files.
 const _FORMATION_TIME = "GFM_StellarFormationTime"
@@ -171,6 +172,19 @@ function _empty_field(s::IllustrisSnapshot, r::ParticleRequest, field)
         )
     end
     return copy(vals)
+end
+
+# The values and numbers of `_read_ranges` for the particles of each request in all of its ranges `ranges`, in their order.
+function _read_joined_ranges(s::IllustrisSnapshot, requests, ranges)
+    # the files are opened once for all ranges
+    owners = [k for k in eachindex(requests, ranges) for _ in ranges[k]]
+    vals, numbers = _read_ranges(s, requests[owners], UnitRange{Int}[range for rs in ranges for range in rs])
+    joined = map(eachindex(requests)) do k
+        inds = findall(==(k), owners)
+        length(inds) == 1 && return vals[only(inds)]
+        Dict{String,Any}(field => _join([vals[i][field] for i in inds]) for field in requests[k].fields)
+    end
+    return joined, [sum(numbers[owners .== k]) for k in eachindex(requests)]
 end
 
 # The values of the fields of each request and the numbers of particles, for the particles in `ranges`, the 1-based ranges
@@ -510,6 +524,49 @@ function _particle_ranges(halo::_HaloOrSubhalo)
     end
 end
 
+# The 1-based ranges of the tracers of the halo in the snapshot, by the type of their parent particles.
+#
+# Only the last snapshot of TNG-Cluster orders the tracers by halo. The files with the number `i` of its group catalog and
+# of the snapshot belong to the same zoom-in simulation. The tracers in the file are those of all gas cells in halos, then
+# of the stars, then of the black holes, each ordered by halo. The offsets in the group catalogs count the tracers of each
+# type of parents through all files, so the ones of the first halo in the file are subtracted.
+function _tracer_ranges(halo::_HaloOrSubhalo)
+    s = get_snapshot(halo)
+    H = _halo_type(halo)
+    catalogstarts = _starts(s, H)
+    _check_id(halo.id, last(catalogstarts), H, s)
+    i = searchsortedlast(catalogstarts, halo.id)
+    ind = halo.id - catalogstarts[i] + 1
+    lens, offsets, filestarts, filenumbers = h5open(_file(s.subbase, i - 1), "r") do f
+        # without this check, the result would be empty, since the group catalogs count no tracers for the halos
+        _has_field(f, H, "TracerOffsetType") || throw(
+            ArgumentError(
+                "the tracers of a halo of $s cannot be read directly, since the files do not order the tracers by " *
+                "halo; read the tracers of the snapshot and select the ones whose ParentID is the ID of a particle " *
+                "of the halo",
+            ),
+        )
+        column(H, field, k) = Vector{Int}((f["$(_group(H))/$field"]::HDF5.Dataset)[:, k])
+        n = size(f["Group/TracerOffsetType"]::HDF5.Dataset, 2)
+        starts = column(Halo, "TracerOffsetType", 1)
+        ends = column(Halo, "TracerOffsetType", n) .+ column(Halo, "TracerLengthType", n)
+        column(H, "TracerLengthType", ind), column(H, "TracerOffsetType", ind), starts, ends .- starts
+    end
+    starts = _particle_info(s).starts[_TRACERS_INDEX]
+    ntracers = starts[i + 1] - starts[i]
+    sum(filenumbers) == ntracers || throw(
+        ArgumentError(
+            "the group catalog file $(i - 1) of $s has $(sum(filenumbers)) tracers in halos, but the snapshot file " *
+            "with this number has $ntracers tracers",
+        ),
+    )
+    groupstarts = starts[i] .+ cumsum(filenumbers) .- filenumbers
+    return map(groupstarts, offsets, filestarts, lens) do groupstart, offset, filestart, len
+        start = groupstart + offset - filestart
+        (start + 1):(start + len)
+    end
+end
+
 CosmoReaderBase.reads_halo_particles(::IllustrisSnapshot) = true
 
 function CosmoReaderBase.read_halo_particles(
@@ -521,16 +578,10 @@ function CosmoReaderBase.read_halo_particles(
     CosmoReaderBase.assert_unit_type(units)
     s = get_snapshot(halo)
     requests = _particle_requests(s, typeprops)
-    # without this check, the result would be empty, since the group catalogs count no tracers for the halos
-    any(r -> r.group == _TRACERS, requests) && throw(
-        ArgumentError(
-            "the tracers of a halo cannot be read directly, since the files do not order the tracers by halo; read " *
-            "the tracers of the snapshot and select the ones whose ParentID is the ID of a particle of the halo",
-        ),
-    )
+    tracerranges = any(r -> r.group == _TRACERS, requests) ? _tracer_ranges(halo) : UnitRange{Int}[]
     typeranges = _particle_ranges(halo)
     vals, numbers = _read_requests(s, requests) do rs
-        _read_ranges(s, rs, UnitRange{Int}[typeranges[r.index] for r in rs])
+        _read_joined_ranges(s, rs, [r.group == _TRACERS ? tracerranges : [typeranges[r.index]] for r in rs])
     end
     return _particle_collection(s, requests, vals, numbers; units, unitful)
 end

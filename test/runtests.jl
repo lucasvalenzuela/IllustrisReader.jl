@@ -787,7 +787,10 @@ end
             @test_throws "the halo ID 3 is outside of the IDs 0:2" read_particle_ids(Halo(s, 3))
             tracers = :tracers => [:TracerID]
             for h in (Halo(s, 0), Subhalo(s, 0)), typeprops in ([tracers], [:gas => [:id], tracers])
-                @test_throws "the tracers of a halo cannot be read directly" read_particles!(h, typeprops)
+                @test_throws "the tracers of a halo of Snapshot 98 of Box cannot be read directly" read_particles!(
+                    h,
+                    typeprops,
+                )
             end
         end
 
@@ -930,6 +933,72 @@ end
             @test read_prop(Halo(s, 0), :LenType)[:bound1] == 30
             @test !haskey(read_particles(s; files=1), :none) && haskey(read_particles(s), :bound1)
             @test_throws "the particle type :bound1 is not in the config" read_particles(mocks, :bound1, :id)
+        end
+
+        @testset "Tracers of halos" begin
+            # The numbers of tracers of the halos and subhalos by type of parent (rows). The halo 0 is in the first file
+            # of the group catalog, and the halos 1 and 2 are in the last one.
+            halolens = Int32[3 2 0; 0 0 0; 0 0 0; 0 0 0; 2 1 0; 1 0 0]
+            sublens = Int32[2 1; 0 0; 0 0; 0 0; 2 0; 1 0]
+            starts(lens) = cumsum(lens; dims=2) .- lens
+            ids(t, inds) = mock_particles(t)["ParticleIDs"][inds]
+            # the parents of the tracers in the first and last file: gas, stars, and black holes
+            parents = [[ids(0, [2, 7, 13]); ids(4, [5, 2]); ids(5, [1])], [ids(0, [25, 22]); ids(4, [11])]]
+            tracerids = [1:6, 7:9]
+            dir = write_mockdata(realtempdir())
+            catalogfile(i) = joinpath(dir, "output", "groups_099", "fof_subhalo_tab_099.$i.hdf5")
+            for (i, tracers) in ((0, 1), (1, nothing), (2, 2))
+                h5open(joinpath(dir, "output", "snapdir_099", "snap_099.$i.hdf5"), "r+") do f
+                    h = attributes(f["Header"])
+                    for (name, n) in (
+                        "NumPart_ThisFile" => isnothing(tracers) ? 0 : length(parents[tracers]),
+                        "NumPart_Total" => 9,
+                    )
+                        numbers = read(h[name])
+                        numbers[4] = n
+                        delete_attribute(f["Header"], name)
+                        h[name] = numbers
+                    end
+                    haskey(f, "PartType3") && delete_object(f, "PartType3")
+                    isnothing(tracers) && return
+                    f["PartType3/TracerID"] = collect(UInt64, tracerids[tracers])
+                    f["PartType3/ParentID"] = parents[tracers]
+                end
+            end
+            h5open(joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5"), "r+") do f
+                f["FileOffsets/SnapByType"][4, :] = [0, 6, 6]
+            end
+            for (i, halos) in ((0, 1:1), (2, 2:3))
+                h5open(catalogfile(i), "r+") do f
+                    f["Group/TracerLengthType"] = halolens[:, halos]
+                    f["Group/TracerOffsetType"] = Int64.(starts(halolens)[:, halos])
+                    i == 0 || return
+                    f["Subhalo/TracerLengthType"] = sublens
+                    f["Subhalo/TracerOffsetType"] = Int64.(starts(sublens))
+                end
+            end
+            newsnapshot() = get_snapshot(IllustrisSimulation(dir; name="Zoom", kind=:zoom), 99)
+            s = newsnapshot()
+            props = [:TracerID, :ParentID]
+            for (H, id, expected) in (
+                (Halo, 0, 1:6),
+                (Halo, 1, 7:9),
+                (Halo, 2, 1:0),
+                (Subhalo, 0, [1, 2, 4, 5, 6]),
+                (Subhalo, 1, [3]),
+            )
+                h = H(s, id)
+                read_particles!(h, [:stars => [:id], :tracers => props, :gas => [:id], :wind => [:id]])
+                @test h.tracers.TracerID == expected
+                @test eltype(h.tracers.TracerID) == UInt64
+                @test issubset(h.tracers.ParentID, read_particle_ids(h))
+                @test h.gas.id == read_particles!(H(s, id), [:gas => [:id]]).gas.id
+            end
+            h5open(f -> f["Group/TracerLengthType"][1, 1] = 4, catalogfile(0), "r+")
+            @test_throws "file 0 of Snapshot 99 of Zoom has 7 tracers in halos, but" read_particles!(
+                Halo(newsnapshot(), 0),
+                [:tracers => props],
+            )
         end
     end
 

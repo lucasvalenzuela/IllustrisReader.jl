@@ -191,8 +191,9 @@ A radius after the properties, such as `:r200_crit`, does not change which parti
 the halo are read directly. To select the particles within a radius, pass a sphere, e.g.,
 [`CosmoSphere(50.0)`](@extref CosmoParticles.CosmoSphere).
 
-The tracers are not ordered by halo in the files, so requesting `:tracers` for a halo throws an error. Read the tracers of
-the snapshot instead and select the ones whose `:ParentID` is the ID of a particle of the halo:
+The tracers of a halo can only be read this way in the last snapshot of TNG-Cluster. In all others, the tracers are not
+ordered by halo in the files, so requesting `:tracers` for a halo throws an error. Read the tracers of the snapshot
+instead and select the ones whose `:ParentID` is the ID of a particle of the halo:
 ```julia
 tracers = read_particles(snapshot, [:tracers => [:TracerID, :ParentID]])[:tracers]
 ids = Set(read_particle_ids(halo))
