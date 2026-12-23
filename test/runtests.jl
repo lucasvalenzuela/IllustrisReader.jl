@@ -614,15 +614,15 @@ end
         @testset "Tracers by the IDs of their parents" begin
             s99 = get_snapshot(sim, 99)
             data_tracers = mock_particles(3)
-            pc = IR.read_tracers(s99, [:TracerID, :ParentID], [6, 1, 500, 3, 3])
-            @test collect(keys(pc)) == [:tracers]
-            @test pc.tracers.TracerID == data_tracers["TracerID"][[1, 3, 6]]
-            @test pc.tracers.ParentID == [1, 3, 6]
-            @test eltype(pc.tracers.TracerID) == UInt64
-            @test IR.read_tracers(s99, [:TracerID], UInt64[7]).tracers.TracerID ==
-                  data_tracers["TracerID"][[7]]
+            tracers = IR.read_tracers(s99, [:TracerID, :ParentID], [6, 1, 500, 3, 3])
+            @test tracers isa Particles
+            @test getfield(tracers, :type) === :tracers
+            @test tracers.TracerID == data_tracers["TracerID"][[1, 3, 6]]
+            @test tracers.ParentID == [1, 3, 6]
+            @test eltype(tracers.TracerID) == UInt64
+            @test IR.read_tracers(s99, [:TracerID], UInt64[7]).TracerID == data_tracers["TracerID"][[7]]
             for ids in (Int[], [500])
-                @test IR.read_tracers(s99, [:TracerID], ids).tracers.TracerID == UInt64[]
+                @test IR.read_tracers(s99, [:TracerID], ids).TracerID == UInt64[]
             end
             @test_throws "have to be integers, but one is 1.5" IR.read_tracers(s99, [:TracerID], Any[1, 1.5])
             @test_throws "do not have the field Coordinates" IR.read_tracers(s99, [:pos], [1])
@@ -881,8 +881,8 @@ end
                 @test pc.stars.id == expected.stars.id
                 @test read_particles(s99, [:gas => [:pos]], wrap([1, 8])).gas.pos ==
                       read_particles(s99, [:gas => [:pos]], [1, 8]).gas.pos
-                @test IR.read_tracers(s99, wrap([:TracerID]), wrap([2, 5])).tracers.TracerID ==
-                      IR.read_tracers(s99, [:TracerID], [2, 5]).tracers.TracerID
+                @test IR.read_tracers(s99, wrap([:TracerID]), wrap([2, 5])).TracerID ==
+                      IR.read_tracers(s99, [:TracerID], [2, 5]).TracerID
             end
             nodes = [get_tree_node(Subhalo(s99, id)) for id in 4:-1:0]
             for prop in (:vmax, :pos)
@@ -898,7 +898,7 @@ end
                 halo, subhalo = Halo(s, i % 2), Subhalo(s, i % 5)
                 read_particles!(halo, [:gas => [:pos], :stars => [:mass]])
                 branch = main_branch(get_tree_node(subhalo))
-                tracers = IR.read_tracers(halo, [:TracerID]).tracers
+                tracers = IR.read_tracers(halo, [:TracerID])
                 return halo.gas.pos, halo.stars.mass, read_prop(branch, :vmax), tracers.TracerID
             end
             expected = [work(mock_simulation(), i) for i in 1:10]
@@ -1140,12 +1140,15 @@ end
                 @test h.tracers.TracerID == expected
                 @test eltype(h.tracers.TracerID) == UInt64
                 @test issubset(h.tracers.ParentID, read_particle_ids(h))
-                found = IR.read_tracers(get_snapshot(h), props, read_particle_ids(h)).tracers
+                found = IR.read_tracers(get_snapshot(h), props, read_particle_ids(h))
                 @test sort(found.TracerID) == sort(h.tracers.TracerID)
                 # the particles that the halo holds do not change
                 h.gas[:mark] = h.gas.id
-                @test IR.read_tracers(h, props).tracers.TracerID == found.TracerID
+                @test IR.read_tracers(h, props).TracerID == found.TracerID
                 @test haskey(h.gas, :mark) && haskey(h.particles, :tracers)
+                h.tracers = IR.read_tracers(h, [:ParentID])
+                @test h.tracers.ParentID == found.ParentID
+                @test haskey(h.gas, :mark)
                 @test h.gas.id == read_particles!(H(s, id), [:gas => [:id]]).gas.id
             end
             # the first halo in the last file, which has two tracers of gas cells

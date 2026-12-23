@@ -453,8 +453,8 @@ end
     IllustrisReader.read_tracers(halo, props::AbstractVector{Symbol}; units::Symbol=:physical, unitful::Bool=false)
 
 Reads the properties `props` of the tracers whose parents, the particles that hold them, have the IDs `parentids` or are
-in `halo`, a `Halo` or `Subhalo`. The tracers are returned in the order of the files as the particle type `:tracers` of
-a `SimulationParticleCollection`. The particles that `halo` holds do not change.
+in `halo`, a `Halo` or `Subhalo`. The tracers are returned in the order of the files as `Particles` of the type
+`:tracers`. They are not added to `halo`, which `halo.tracers = IllustrisReader.read_tracers(halo, props)` does.
 
 This reads the parent IDs of all tracers in the snapshot, but keeps only those of one file in memory at a time. For the
 tracers of several halos, pass the particle IDs of all of them in one call, so that the files are read only once. The
@@ -466,12 +466,12 @@ The keyword arguments are those of [`read_particles`](@extref CosmoReaderBase.re
 ```jldoctest
 julia> s = get_snapshot(sim, 99);
 
-julia> IllustrisReader.read_tracers(s, [:TracerID], [2, 5]).tracers.TracerID
+julia> IllustrisReader.read_tracers(s, [:TracerID], [2, 5]).TracerID
 2-element Vector{UInt64}:
  0x0000000000000bba
  0x0000000000000bbd
 
-julia> length(IllustrisReader.read_tracers(Halo(s, 0), [:TracerID]).tracers.TracerID)
+julia> length(IllustrisReader.read_tracers(Halo(s, 0), [:TracerID]).TracerID)
 2
 ```
 """
@@ -486,7 +486,7 @@ function read_tracers(
     idset = _id_set(parentids)
     requests = [ParticleRequest(s, :tracers, props)]
     vals, numbers = _read_selected(fileids -> findall(in(idset), fileids), s, requests, _PARENT_ID)
-    return _particle_collection(s, requests, vals, numbers; units, unitful)
+    return _particle_collection(s, requests, vals, numbers; units, unitful)[:tracers]::Particles
 end
 
 read_tracers(
