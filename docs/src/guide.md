@@ -168,12 +168,14 @@ particles of the halo are read. A radius such as `:r200_crit` after the properti
 [`CosmoSphere(50.0)`](@extref CosmoParticles.CosmoSphere) to select the particles close to the center.
 
 Tracers are not sorted by halo, except in the last snapshot of TNG-Cluster, so requesting `:tracers` for a halo throws an
-error in all other snapshots. Select them by the IDs of their parent particles instead:
+error in all other snapshots. Use [`IllustrisReader.read_tracers`](@ref) instead, which finds them by the IDs of the
+particles that hold them:
 ```julia
-tracers = read_particles(snapshot, [:tracers => [:TracerID, :ParentID]]).tracers
-ids = Set(read_particle_ids(halo))
-tracers.TracerID[in.(tracers.ParentID, Ref(ids))]
+ids = read_particle_ids(halo)
+IllustrisReader.read_tracers(snapshot, [:TracerID, :ParentID], ids).tracers
 ```
+This searches all tracers of the snapshot, one file at a time. They fit into memory this way, but it takes long in the
+large simulations. For several halos, combine their IDs with `vcat` and search only once.
 
 ### Particles in a volume
 

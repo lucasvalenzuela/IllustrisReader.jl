@@ -43,6 +43,7 @@ CosmoParticles.redshift(::IllustrisSnapshot)
 
 ```@docs
 CosmoReaderBase.read_particles(::IllustrisSnapshot, ::AbstractVector{<:Union{Tuple,Pair}})
+IllustrisReader.read_tracers
 ```
 
 ## Merger tree functions and types

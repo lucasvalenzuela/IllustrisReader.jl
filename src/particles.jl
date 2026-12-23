@@ -5,6 +5,8 @@
 # The particle type of the Monte Carlo tracers, which have the IDs TracerID instead of ParticleIDs.
 const _TRACERS = "PartType3"
 const _TRACERS_INDEX = 4
+# The field of the tracers with the ID of the gas cell, star, wind particle, or black hole that holds the tracer.
+const _PARENT_ID = "ParentID"
 
 # The field that is positive for stars and at most 0 for wind particles, which have the same type in the files.
 const _FORMATION_TIME = "GFM_StellarFormationTime"
@@ -290,8 +292,9 @@ function _read_selected(select, s::IllustrisSnapshot, requests, selectfield)
     end
     vals = map(requests, chunks) do r, c
         Dict{String,Any}(
-            field => isempty(c[field]) ? _empty_field(s, r, field) : _join(identity.(c[field])) for
-            field in r.fields
+            field =>
+                isempty(c[field]) ? _empty_field(s, r, field) :
+                _join(identity.(c[field])::AbstractVector{<:AbstractArray}) for field in r.fields
         )
     end
     return vals, numbers
@@ -419,14 +422,59 @@ function CosmoReaderBase.read_particles(
     unitful::Bool=false,
 )
     CosmoReaderBase.assert_unit_type(units)
-    all(id -> id isa Integer && !(id isa Bool), ids) ||
-        throw(ArgumentError("the IDs of the particles have to be integers, but are $(repr(ids))"))
-    idset = Set(ids)
+    idset = _id_set(ids)
     requests = _particle_requests(s, typeprops)
     idfield = _particle_config(s)[:id]
     vals, numbers = _read_requests(s, requests) do rs
         _read_selected(fileids -> findall(in(idset), fileids), s, rs, idfield)
     end
+    return _particle_collection(s, requests, vals, numbers; units, unitful)
+end
+
+function _id_set(ids)
+    all(id -> id isa Integer && !(id isa Bool), ids) ||
+        throw(ArgumentError("the IDs of the particles have to be integers, but are $(repr(ids))"))
+    return Set(ids)
+end
+
+"""
+    IllustrisReader.read_tracers(
+        s::IllustrisSnapshot,
+        props::AbstractVector{Symbol},
+        parentids::AbstractVector;
+        units::Symbol=:physical,
+        unitful::Bool=false,
+    )
+
+Reads the properties `props` of the tracers whose parents, the particles that hold them, have the IDs `parentids`. The
+tracers are returned in the order of the files as the particle type `:tracers` of a `SimulationParticleCollection`.
+
+This reads the parent IDs of all tracers in the snapshot, but keeps only those of one file in memory at a time. For the
+tracers of several halos, pass the particle IDs of all of them in one call, so that the files are read only once.
+
+The keyword arguments are those of [`read_particles`](@extref CosmoReaderBase.read_particles).
+
+# Examples
+```jldoctest
+julia> s = get_snapshot(sim, 99);
+
+julia> IllustrisReader.read_tracers(s, [:TracerID], [2, 5]).tracers.TracerID
+2-element Vector{UInt64}:
+ 0x0000000000000bba
+ 0x0000000000000bbd
+```
+"""
+function read_tracers(
+    s::IllustrisSnapshot,
+    props::AbstractVector{Symbol},
+    parentids::AbstractVector;
+    units::Symbol=:physical,
+    unitful::Bool=false,
+)
+    CosmoReaderBase.assert_unit_type(units)
+    idset = _id_set(parentids)
+    requests = [ParticleRequest(s, :tracers, props)]
+    vals, numbers = _read_selected(fileids -> findall(in(idset), fileids), s, requests, _PARENT_ID)
     return _particle_collection(s, requests, vals, numbers; units, unitful)
 end
 
@@ -555,8 +603,8 @@ function _read_tracer_offsets(s::IllustrisSnapshot, H::Type, i, ind)
         _has_field(f, H, "TracerOffsetType") || throw(
             ArgumentError(
                 "the tracers of a halo of $s cannot be read directly, since the files do not order the tracers by " *
-                "halo; read the tracers of the snapshot and select the ones whose ParentID is the ID of a particle " *
-                "of the halo",
+                "halo; use IllustrisReader.read_tracers(snapshot, props, read_particle_ids(halo)), which searches all " *
+                "tracers of the snapshot",
             ),
         )
         column(H, field, k) = Vector{Int}((f["$(_group(H))/$field"]::HDF5.Dataset)[:, k])

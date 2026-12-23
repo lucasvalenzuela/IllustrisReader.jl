@@ -19,6 +19,7 @@ export TNG50, TNG100, TNG300, TNGCluster, Illustris
 export ConfigManager
 
 public default_particle_types, default_particle_config, default_halo_config, default_subhalo_config
+public read_tracers
 public get_tng_dir, get_illustris_dir, clear_cache!, clear_runs!
 public IllustrisMergerTree, IllustrisMergerTreeNode
 

@@ -610,6 +610,23 @@ end
             @test_throws "IDs of the particles have to be integers" read_particles(s, [:gas => [:pos]], [1.0])
         end
 
+        @testset "Tracers by the IDs of their parents" begin
+            s99 = get_snapshot(sim, 99)
+            data_tracers = mock_particles(3)
+            pc = IR.read_tracers(s99, [:TracerID, :ParentID], [6, 1, 500, 3, 3])
+            @test collect(keys(pc)) == [:tracers]
+            @test pc.tracers.TracerID == data_tracers["TracerID"][[1, 3, 6]]
+            @test pc.tracers.ParentID == [1, 3, 6]
+            @test eltype(pc.tracers.TracerID) == UInt64
+            @test IR.read_tracers(s99, [:TracerID], UInt64[7]).tracers.TracerID ==
+                  data_tracers["TracerID"][[7]]
+            for ids in (Int[], [500])
+                @test IR.read_tracers(s99, [:TracerID], ids).tracers.TracerID == UInt64[]
+            end
+            @test_throws "IDs of the particles have to be integers" IR.read_tracers(s99, [:TracerID], [1.0])
+            @test_throws "do not have the field Coordinates" IR.read_tracers(s99, [:pos], [1])
+        end
+
         @testset "Cuboid" begin
             L = MOCK_BOXSIZE
             # around halo 1 at the border of the box, given across the border on both sides
@@ -1053,6 +1070,8 @@ end
                 @test h.tracers.TracerID == expected
                 @test eltype(h.tracers.TracerID) == UInt64
                 @test issubset(h.tracers.ParentID, read_particle_ids(h))
+                found = IR.read_tracers(get_snapshot(h), props, read_particle_ids(h)).tracers
+                @test sort(found.TracerID) == sort(h.tracers.TracerID)
                 @test h.gas.id == read_particles!(H(s, id), [:gas => [:id]]).gas.id
             end
             h5open(f -> f["Group/TracerLengthType"][1, 1] = 4, catalogfile(0), "r+")
