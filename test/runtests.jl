@@ -1519,9 +1519,13 @@ end
             @test_throws "there is no directory" TNG50(2)
         end
         @test CRB.get_dir(TNG50(2; dir=MOCKDIR)) == MOCKDIR
-        # the same directory with a trailing slash, as a relative path, and as a symbolic link
-        for dir in (joinpath(MOCKDIR, ""), relpath(MOCKDIR), joinpath(tngdir, "TNG50-1"))
+        # the same directory with a trailing slash, as a symbolic link, and as a relative path
+        for dir in (joinpath(MOCKDIR, ""), joinpath(tngdir, "TNG50-1"))
             @test TNG50(2; dir) === TNG50(2; dir=MOCKDIR)
+        end
+        # no relative path leads to another drive on Windows, so it starts next to the directory
+        cd(dirname(MOCKDIR)) do
+            @test TNG50(2; dir=basename(MOCKDIR)) === TNG50(2; dir=MOCKDIR)
         end
 
         for name in ("Illustris-1", "Illustris-3-Dark", "TNG-Cluster")
