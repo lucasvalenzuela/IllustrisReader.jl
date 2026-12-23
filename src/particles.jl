@@ -452,6 +452,9 @@ tracers are returned in the order of the files as the particle type `:tracers` o
 This reads the parent IDs of all tracers in the snapshot, but keeps only those of one file in memory at a time. For the
 tracers of several halos, pass the particle IDs of all of them in one call, so that the files are read only once.
 
+Only gas cells, stars, wind particles, and black holes hold tracers. Leaving out the IDs of the dark matter particles,
+which `read_particle_ids` includes, saves memory for large halos.
+
 The keyword arguments are those of [`read_particles`](@extref CosmoReaderBase.read_particles).
 
 # Examples
@@ -603,8 +606,8 @@ function _read_tracer_offsets(s::IllustrisSnapshot, H::Type, i, ind)
         _has_field(f, H, "TracerOffsetType") || throw(
             ArgumentError(
                 "the tracers of a halo of $s cannot be read directly, since the files do not order the tracers by " *
-                "halo; use IllustrisReader.read_tracers(snapshot, props, read_particle_ids(halo)), which searches all " *
-                "tracers of the snapshot",
+                "halo; use IllustrisReader.read_tracers with the IDs of the gas, stars, wind particles, and black " *
+                "holes of the halo, which searches all tracers of the snapshot",
             ),
         )
         column(H, field, k) = Vector{Int}((f["$(_group(H))/$field"]::HDF5.Dataset)[:, k])

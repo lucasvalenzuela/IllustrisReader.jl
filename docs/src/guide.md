@@ -171,9 +171,13 @@ Tracers are not sorted by halo, except in the last snapshot of TNG-Cluster, so r
 error in all other snapshots. Use [`IllustrisReader.read_tracers`](@ref) instead, which finds them by the IDs of the
 particles that hold them:
 ```julia
-ids = read_particle_ids(halo)
+read_particles!(halo, [type => [:id] for type in (:gas, :stars, :wind, :bh)])
+ids = vcat(halo.gas.id, halo.stars.id, halo.wind.id, halo.bh.id)
 IllustrisReader.read_tracers(snapshot, [:TracerID, :ParentID], ids).tracers
 ```
+Dark matter particles never hold tracers. `read_particle_ids(halo)` includes their IDs, so it gives the same tracers but
+needs more memory.
+
 This searches all tracers of the snapshot, one file at a time. They fit into memory this way, but it takes long in the
 large simulations. For several halos, combine their IDs with `vcat` and search only once.
 

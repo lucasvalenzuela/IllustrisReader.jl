@@ -1072,6 +1072,10 @@ end
                 @test issubset(h.tracers.ParentID, read_particle_ids(h))
                 found = IR.read_tracers(get_snapshot(h), props, read_particle_ids(h)).tracers
                 @test sort(found.TracerID) == sort(h.tracers.TracerID)
+                # the dark matter particles hold no tracers
+                read_particles!(h, [type => [:id] for type in (:gas, :stars, :wind, :bh)])
+                ids = vcat(h.gas.id, h.stars.id, h.wind.id, h.bh.id)
+                @test IR.read_tracers(get_snapshot(h), props, ids).tracers.TracerID == found.TracerID
                 @test h.gas.id == read_particles!(H(s, id), [:gas => [:id]]).gas.id
             end
             h5open(f -> f["Group/TracerLengthType"][1, 1] = 4, catalogfile(0), "r+")
