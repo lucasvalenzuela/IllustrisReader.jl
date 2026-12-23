@@ -15,7 +15,6 @@ using PrecompileTools: @compile_workload, @setup_workload
 
 export IllustrisSimulation, IllustrisReaderConfig, IllustrisSnapshot
 export TNG50, TNG100, TNG300, TNGCluster, Illustris
-export has_snapdata, has_subdata
 
 export ConfigManager
 

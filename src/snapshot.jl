@@ -29,7 +29,7 @@ Base.hash(s::IllustrisSnapshot, h::UInt) =
     hash(CosmoReaderBase.get_dir(s.sim), hash(s.id, hash(:IllustrisSnapshot, h)))
 
 """
-    has_snapdata(s::IllustrisSnapshot) -> Bool
+    CosmoReaderBase.has_snapdata(s::IllustrisSnapshot) -> Bool
 
 Returns whether the snapshot has particle files.
 
@@ -39,10 +39,10 @@ julia> has_snapdata(get_last_snapshot(sim))
 true
 ```
 """
-has_snapdata(s::IllustrisSnapshot) = !isnothing(s.snapbase)
+CosmoReaderBase.has_snapdata(s::IllustrisSnapshot) = !isnothing(s.snapbase)
 
 """
-    has_subdata(s::IllustrisSnapshot) -> Bool
+    CosmoReaderBase.has_subdata(s::IllustrisSnapshot) -> Bool
 
 Returns whether the snapshot has a group catalog.
 
@@ -52,7 +52,7 @@ julia> has_subdata(get_last_snapshot(sim))
 true
 ```
 """
-has_subdata(s::IllustrisSnapshot) = !isnothing(s.subbase)
+CosmoReaderBase.has_subdata(s::IllustrisSnapshot) = !isnothing(s.subbase)
 
 # The path of the file with the number `i` of the files with the base path `base`.
 _file(base, i) = string(base, ".", i, ".hdf5")

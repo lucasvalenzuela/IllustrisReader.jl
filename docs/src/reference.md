@@ -34,8 +34,8 @@ IllustrisReader.default_subhalo_config
 
 ```@docs
 IllustrisSnapshot
-has_snapdata
-has_subdata
+CosmoReaderBase.has_snapdata(::IllustrisSnapshot)
+CosmoReaderBase.has_subdata(::IllustrisSnapshot)
 CosmoParticles.redshift(::IllustrisSnapshot)
 ```
 
