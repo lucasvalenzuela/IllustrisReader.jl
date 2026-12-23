@@ -170,9 +170,10 @@ particles of the halo are read. A radius such as `:r200_crit` after the properti
 `shift_to_center=true` only shifts the positions `:pos`. Other properties with positions, `:CenterOfMass` of the gas cells
 and `:BirthPos` of the stars, remain positions in the box.
 
-Tracers are not sorted by halo, except in the last snapshot of TNG-Cluster, so requesting `:tracers` for a halo throws an
-error in all other snapshots. Use [`IllustrisReader.read_tracers`](@ref) instead, which finds them by the IDs of the
-particles that hold them:
+Tracers follow the flow of gas, also into stars, wind particles, and black holes. The particle that holds a tracer in a
+snapshot has the ID `:ParentID`. Tracers are not sorted by halo, except in the last snapshot of TNG-Cluster, so
+requesting `:tracers` for a halo throws an error in all other snapshots. Use [`IllustrisReader.read_tracers`](@ref)
+instead, which finds them by the IDs of the particles that hold them:
 ```julia
 halo.tracers = IllustrisReader.read_tracers(halo, [:TracerID, :ParentID])
 ```
