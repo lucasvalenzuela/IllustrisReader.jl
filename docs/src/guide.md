@@ -338,19 +338,19 @@ properties are listed in [Properties](@ref). Velocities are peculiar velocities 
 do not need the factors of √a or a from the [data specification](https://www.tng-project.org/data/docs/specifications/).
 
 A few properties differ from the data specification or from what you may expect:
-- `BirthVel` is returned as in the files, in km/s. It is the peculiar velocity of a star at its formation times the scale
-  factor at that time, so divide by that: `stars.BirthVel ./ stars.a_form'`.
-- `GFM_StellarFormationTime` is the scale factor at which a star formed, not a time.
-- `GFM_AGNRadiation` is the flux in erg/s/cm². The files have 4π times this value.
+- `:BirthVel` is returned as in the files, in km/s. It is the peculiar velocity of a star at its formation times the
+  scale factor at that time, so divide by that: `stars.BirthVel ./ stars.a_form'`.
+- `:GFM_StellarFormationTime` is the scale factor at which a star formed, not a time.
+- `:GFM_AGNRadiation` is the flux in erg/s/cm². The files have 4π times this value.
 - The accretion rates of black holes are in M☉/yr. The conversion uses 0.97779 Gyr/h for the unit of time, which the
   data specification rounds to 0.978 Gyr/h.
 - The energies injected by black holes are in M☉ (km/s)².
-- Magnetic fields are in Gauss, and `MagneticFieldDivergence` is in Gauss/kpc. The latter scales with h²/a³, whereas the
-  data specification gives h³.
-- `BH_BPressure` is the magnetic pressure B²/8π around a black hole, in the same units as `BH_Pressure`. It scales with
-  h²/a⁴, like the square of `MagneticField`. The scaling in the data specification does not agree with the magnetic
-  fields of the gas in TNG50.
-- `TimeStep` is returned as in the files, since its units are not documented.
+- Magnetic fields are in Gauss, and `:MagneticFieldDivergence` is in Gauss/kpc. The latter scales with h²/a³, whereas
+  the data specification gives h³.
+- `:BH_BPressure` is the magnetic pressure B²/8π around a black hole, in the same units as `:BH_Pressure`. It scales
+  with h²/a⁴, like the square of `:MagneticField`. The scaling in the data specification does not agree with the
+  magnetic fields of the gas in TNG50.
+- `:TimeStep` is returned as in the files, since its units are not documented.
 
 The size of the box, `boxlengths(sim)`, is in comoving kpc. Use `boxlengths(snapshot)` for the physical size at the
 redshift of a snapshot.
