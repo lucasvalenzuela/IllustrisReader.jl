@@ -6,6 +6,7 @@ using HDF5: attributes, delete_attribute, delete_object, h5open
 using Aqua
 using ExplicitImports
 using JET
+using OffsetArrays: OffsetVector
 
 include("mockdata.jl")
 
@@ -858,6 +859,54 @@ end
             @test [get_block(k) for k in (1, 2, 1, 3, 1, 2)] == [10, 20, 10, 30, 10, 20]
             @test computed == [1, 2, 3, 2]
             @test length(c.blocks) == 2
+        end
+
+        @testset "Arrays with other indices" begin
+            s99 = get_snapshot(sim, 99)
+            shifted(v) = OffsetVector(v, -3)
+            for wrap in (shifted, v -> view(v, eachindex(v)))
+                halos = read_halos(s99, wrap([:pos, :mtot]), wrap([2, 0]))
+                @test halos.id == [2, 0]
+                @test halos.pos == read_halos(s99, [:pos], [2, 0]).pos
+                @test halos.mtot == read_halos(s99, [:mtot], [2, 0]).mtot
+
+                pc = read_particles(
+                    s99,
+                    wrap([:gas => wrap([:id, :pos]), :stars => wrap([:id])]);
+                    files=wrap([2, 0]),
+                )
+                expected = read_particles(s99, [:gas => [:id, :pos], :stars => [:id]]; files=[2, 0])
+                @test pc.gas.id == expected.gas.id
+                @test pc.gas.pos == expected.gas.pos
+                @test pc.stars.id == expected.stars.id
+                @test read_particles(s99, [:gas => [:pos]], wrap([1, 8])).gas.pos ==
+                      read_particles(s99, [:gas => [:pos]], [1, 8]).gas.pos
+                @test IR.read_tracers(s99, wrap([:TracerID]), wrap([2, 5])).tracers.TracerID ==
+                      IR.read_tracers(s99, [:TracerID], [2, 5]).tracers.TracerID
+            end
+            nodes = [get_tree_node(Subhalo(s99, id)) for id in 4:-1:0]
+            for prop in (:vmax, :pos)
+                vals = read_prop(shifted(nodes), prop)
+                @test last(axes(vals)) == axes(shifted(nodes), 1)
+                @test parent(vals) == read_prop(nodes, prop) == read_prop(view(nodes, 1:5), prop)
+            end
+        end
+
+        @testset "Several tasks" begin
+            function work(sim, i)
+                s = get_snapshot(sim, 99)
+                halo, subhalo = Halo(s, i % 2), Subhalo(s, i % 5)
+                read_particles!(halo, [:gas => [:pos], :stars => [:mass]])
+                branch = main_branch(get_tree_node(subhalo))
+                tracers = IR.read_tracers(halo, [:TracerID]).tracers
+                return halo.gas.pos, halo.stars.mass, read_prop(branch, :vmax), tracers.TracerID
+            end
+            expected = [work(mock_simulation(), i) for i in 1:10]
+            # each simulation starts without cached objects
+            for _ in 1:5
+                newsim = mock_simulation()
+                @test fetch.([Threads.@spawn work(newsim, i) for i in 1:10]) == expected
+            end
         end
 
         @testset "Files with different types" begin

@@ -88,6 +88,9 @@ function _file_index(halo::_HaloOrSubhalo, starts)
     return i, halo.id - starts[i] + 1
 end
 
+# A copy of the values as a `Vector`, whose indices start at 1 for all indices of `vals`.
+_vector(T::Type, vals::AbstractVector) = copyto!(Vector{T}(undef, length(vals)), vals)
+
 # The field of the group catalog with the property `prop`.
 function _field(c::PropertyConfig, prop::Symbol)
     haskey(c, prop) || throw(
@@ -357,7 +360,7 @@ function _read_halos(
         halos[:id] = collect(0:(total - 1))
     else
         foreach(id -> _check_id(id, total, H, s), ids)
-        idvals = collect(Int, ids)
+        idvals = _vector(Int, ids)
         vals = _read_fields(s, H, fields, idvals)
         halos[:id] = idvals
     end

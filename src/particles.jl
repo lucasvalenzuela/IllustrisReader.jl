@@ -92,19 +92,20 @@ function ParticleRequest(s::IllustrisSnapshot, type::Symbol, props)
     )
     group, index = _file_type(s, type)
     c = _particle_config(s)
-    propfields = String[_field(c, prop) for prop in props]
+    propvec = _vector(Symbol, props)
+    propfields = String[_field(c, prop) for prop in propvec]
     fields = unique(propfields)
     tablemass = _particle_info(s).masses[index]
     mass = "Masses" in fields && !iszero(tablemass) ? tablemass : nothing
     isnothing(mass) || filter!(!=("Masses"), fields)
     wind = group == _STARS ? type === _WIND : nothing
-    return ParticleRequest(type, group, index, collect(Symbol, props), propfields, fields, mass, wind)
+    return ParticleRequest(type, group, index, propvec, propfields, fields, mass, wind)
 end
 
 function _particle_requests(s::IllustrisSnapshot, typeprops)
     allunique(first(typeprop) for typeprop in typeprops) ||
         throw(ArgumentError("a particle type appears more than once in the types $(repr(first.(typeprops)))"))
-    return ParticleRequest[ParticleRequest(s, type, props) for (type, props) in typeprops]
+    return ParticleRequest[ParticleRequest(s, type, props) for (type, props) in _vector(Any, typeprops)]
 end
 
 _starts(s::IllustrisSnapshot, r::ParticleRequest) = _particle_info(s).starts[r.index]

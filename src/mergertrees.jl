@@ -455,7 +455,9 @@ function CosmoReaderBase.read_prop_simunits(nodes::AbstractVector{IllustrisMerge
     all(n -> n.tree === tree, nodes) ||
         throw(ArgumentError("the nodes have to be nodes of the same merger tree"))
     field, c = _checked_tree_field(tree, prop)
-    nodelist = collect(nodes)
+    nodelist = _vector(IllustrisMergerTreeNode, nodes)
+    # the values have the indices of `nodes`, and `nodelist` starts at 1
+    shift = firstindex(nodes) - 1
     location(n) = (n.file, n.group, n.row)
     order = sortperm(nodelist; by=location)
     vals = Ref{Any}()
@@ -474,9 +476,10 @@ function CosmoReaderBase.read_prop_simunits(nodes::AbstractVector{IllustrisMerge
                 j = _last_in_span(rows, i)
                 span = rows[i]:rows[j]
                 filevals = _read_range(dset, span)
-                isassigned(vals) || (vals[] = _similar(filevals, length(order)))
+                isassigned(vals) ||
+                    (vals[] = similar(filevals, (Base.front(axes(filevals))..., axes(nodes, 1))))
                 _check_type(dset, eltype(vals[]))
-                inds = order[(k + i - 1):(k + j - 1)]
+                inds = order[(k + i - 1):(k + j - 1)] .+ shift
                 _copy_values!(vals[], inds, filevals, rows[i:j] .- (first(span) - 1))
                 i = j + 1
             end
