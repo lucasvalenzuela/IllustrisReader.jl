@@ -167,19 +167,23 @@ This is fast even in the largest simulations, because the particles in the files
 particles of the halo are read. A radius such as `:r200_crit` after the properties has no effect; pass a sphere like
 [`CosmoSphere(50.0)`](@extref CosmoParticles.CosmoSphere) to select the particles close to the center.
 
+`shift_to_center=true` only shifts the positions `:pos`. Other properties with positions, `:CenterOfMass` of the gas cells
+and `:BirthPos` of the stars, remain positions in the box.
+
 Tracers are not sorted by halo, except in the last snapshot of TNG-Cluster, so requesting `:tracers` for a halo throws an
 error in all other snapshots. Use [`IllustrisReader.read_tracers`](@ref) instead, which finds them by the IDs of the
 particles that hold them:
 ```julia
-read_particles!(halo, [type => [:id] for type in (:gas, :stars, :wind, :bh)])
-ids = vcat(halo.gas.id, halo.stars.id, halo.wind.id, halo.bh.id)
+IllustrisReader.read_tracers(halo, [:TracerID, :ParentID]).tracers
+```
+This searches all tracers of the snapshot, one file at a time. They fit into memory this way, but it takes long in the
+large simulations. For several halos, combine the IDs of their particles and search only once:
+```julia
+ids = reduce(vcat, [read_particle_ids(Halo(snapshot, id)) for id in 100:109])
 IllustrisReader.read_tracers(snapshot, [:TracerID, :ParentID], ids).tracers
 ```
-Dark matter particles never hold tracers. `read_particle_ids(halo)` includes their IDs, so it gives the same tracers but
-needs more memory.
-
-This searches all tracers of the snapshot, one file at a time. They fit into memory this way, but it takes long in the
-large simulations. For several halos, combine their IDs with `vcat` and search only once.
+`read_particle_ids` includes the dark matter particles, which never hold tracers. For massive halos, save memory by
+reading only the `:id` of the types `:gas`, `:stars`, `:wind`, and `:bh`.
 
 ### Particles in a volume
 
@@ -436,5 +440,6 @@ A simulation keeps some data in memory to avoid reading them again:
 The limits apply to the whole simulation, however many halos and subhalos you use. Results of `read_particles`,
 `read_halos`, and `read_tree` are not kept, and are freed once you no longer use them.
 
-[`IllustrisReader.clear_cache!(sim)`](@ref clear_cache!) frees this memory. Also call it if the files change while Julia
-is running, e.g., when a download has finished.
+[`IllustrisReader.clear_cache!(sim)`](@ref clear_cache!) frees this memory, except for merger trees and their nodes that
+you still have in variables. Also call it if the files change while Julia is running, e.g., when a download has finished,
+and then get the trees and nodes again.

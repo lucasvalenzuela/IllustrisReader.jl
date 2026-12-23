@@ -1,7 +1,7 @@
 # The conversions from the simulation units of the Illustris and IllustrisTNG simulations to comoving units, as the
-# factor and the unit. The factors take the parameters `p` of a snapshot, with the little h `p.h0` and the redshift `p.z`. CosmoReaderBase
-# multiplies the values by the factor for comoving units, and further by the scale factor a = 1 / (1 + z) to the power
-# of the distance exponent of the property for physical units.
+# factor and the unit. The factors take the parameters `p` of a snapshot, with the little h `p.h0` and the redshift
+# `p.z`. CosmoReaderBase multiplies the values by the factor for comoving units, and further by the scale factor
+# a = 1 / (1 + z) to the power of the distance exponent of the property for physical units.
 #
 # The internal units are 1e10 Msun/h for masses, comoving kpc/h for lengths, and km/s for velocities. The unit of time
 # is (kpc/h) / (km/s), which the data specification rounds to 0.978 Gyr/h.

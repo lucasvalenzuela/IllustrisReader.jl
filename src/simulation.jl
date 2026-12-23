@@ -66,6 +66,8 @@ _cache(sim::IllustrisSimulation) = CosmoReaderBase.get_config(sim).cache
 Removes the objects of the simulation that are kept in memory once they are read from the files, such as the list of
 snapshots, so that they are read again when they are next needed. Returns the simulation.
 
+Merger trees and their nodes that are still in use, e.g., in a variable, keep the data that they have read.
+
 # Examples
 ```jldoctest
 julia> IllustrisReader.clear_cache!(sim)

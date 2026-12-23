@@ -5,6 +5,8 @@
 # The particle type of the Monte Carlo tracers, which have the IDs TracerID instead of ParticleIDs.
 const _TRACERS = "PartType3"
 const _TRACERS_INDEX = 4
+# The indices of the particle types in the files that hold tracers: gas, stars and wind particles, and black holes.
+const _PARENT_INDICES = (1, 5, 6)
 # The field of the tracers with the ID of the gas cell, star, wind particle, or black hole that holds the tracer.
 const _PARENT_ID = "ParentID"
 
@@ -432,8 +434,10 @@ function CosmoReaderBase.read_particles(
 end
 
 function _id_set(ids)
-    all(id -> id isa Integer && !(id isa Bool), ids) ||
-        throw(ArgumentError("the IDs of the particles have to be integers, but are $(repr(ids))"))
+    for id in ids
+        id isa Integer && !(id isa Bool) ||
+            throw(ArgumentError("the IDs of the particles have to be integers, but one is $(repr(id))"))
+    end
     return Set(ids)
 end
 
@@ -445,15 +449,15 @@ end
         units::Symbol=:physical,
         unitful::Bool=false,
     )
+    IllustrisReader.read_tracers(halo, props::AbstractVector{Symbol}; units::Symbol=:physical, unitful::Bool=false)
 
-Reads the properties `props` of the tracers whose parents, the particles that hold them, have the IDs `parentids`. The
-tracers are returned in the order of the files as the particle type `:tracers` of a `SimulationParticleCollection`.
+Reads the properties `props` of the tracers whose parents, the particles that hold them, have the IDs `parentids` or are
+in `halo`, a `Halo` or `Subhalo`. The tracers are returned in the order of the files as the particle type `:tracers` of
+a `SimulationParticleCollection`. The particles that `halo` holds do not change.
 
 This reads the parent IDs of all tracers in the snapshot, but keeps only those of one file in memory at a time. For the
-tracers of several halos, pass the particle IDs of all of them in one call, so that the files are read only once.
-
-Only gas cells, stars, wind particles, and black holes hold tracers. Leaving out the IDs of the dark matter particles,
-which `read_particle_ids` includes, saves memory for large halos.
+tracers of several halos, pass the particle IDs of all of them in one call, so that the files are read only once. The
+IDs of dark matter particles, which `read_particle_ids` includes, are not needed, since these hold no tracers.
 
 The keyword arguments are those of [`read_particles`](@extref CosmoReaderBase.read_particles).
 
@@ -465,6 +469,9 @@ julia> IllustrisReader.read_tracers(s, [:TracerID], [2, 5]).tracers.TracerID
 2-element Vector{UInt64}:
  0x0000000000000bba
  0x0000000000000bbd
+
+julia> length(IllustrisReader.read_tracers(Halo(s, 0), [:TracerID]).tracers.TracerID)
+2
 ```
 """
 function read_tracers(
@@ -480,6 +487,13 @@ function read_tracers(
     vals, numbers = _read_selected(fileids -> findall(in(idset), fileids), s, requests, _PARENT_ID)
     return _particle_collection(s, requests, vals, numbers; units, unitful)
 end
+
+read_tracers(
+    halo::_HaloOrSubhalo,
+    props::AbstractVector{Symbol};
+    units::Symbol=:physical,
+    unitful::Bool=false,
+) = read_tracers(get_snapshot(halo), props, _read_ids(in(_PARENT_INDICES), halo); units, unitful)
 
 function CosmoReaderBase.read_particles_in_cuboid(
     s::IllustrisSnapshot,
@@ -591,9 +605,23 @@ function _tracer_ranges(halo::_HaloOrSubhalo)
         ),
     )
     groupstarts = starts[i] .+ cumsum(filenumbers) .- filenumbers
-    return map(groupstarts, offsets, filestarts, lens) do groupstart, offset, filestart, len
-        start = groupstart + offset - filestart
-        (start + 1):(start + len)
+    return map(
+        groupstarts,
+        offsets,
+        filestarts,
+        lens,
+        filenumbers,
+    ) do groupstart, offset, filestart, len, number
+        first = offset - filestart
+        iszero(len) ||
+            (len > 0 && first >= 0 && first + len <= number) ||
+            throw(
+                ArgumentError(
+                    "the tracers $(first + 1):$(first + len) of the $(_kind(_halo_type(halo))) $(halo.id) are not " *
+                    "among the $number tracers with the same type of parents in the group catalog file $(i - 1) of $s",
+                ),
+            )
+        (groupstart + first + 1):(groupstart + first + len)
     end
 end
 
@@ -606,8 +634,7 @@ function _read_tracer_offsets(s::IllustrisSnapshot, H::Type, i, ind)
         _has_field(f, H, "TracerOffsetType") || throw(
             ArgumentError(
                 "the tracers of a halo of $s cannot be read directly, since the files do not order the tracers by " *
-                "halo; use IllustrisReader.read_tracers with the IDs of the gas, stars, wind particles, and black " *
-                "holes of the halo, which searches all tracers of the snapshot",
+                "halo; use IllustrisReader.read_tracers(halo, props), which searches all tracers of the snapshot",
             ),
         )
         column(H, field, k) = Vector{Int}((f["$(_group(H))/$field"]::HDF5.Dataset)[:, k])
@@ -640,7 +667,10 @@ function CosmoReaderBase.read_halo_particles(
     return _particle_collection(s, requests, vals, numbers; units, unitful)
 end
 
-function CosmoReaderBase.read_particle_ids(halo::_HaloOrSubhalo)
+CosmoReaderBase.read_particle_ids(halo::_HaloOrSubhalo) = _read_ids(!=(_TRACERS_INDEX), halo)
+
+# The IDs of the particles of the halo with the types in the files for whose index `isincluded` is true.
+function _read_ids(isincluded, halo::_HaloOrSubhalo)
     s = get_snapshot(halo)
     config = CosmoReaderBase.get_config(get_simulation(s))
     # the types in the files, whose stars include the wind particles
@@ -649,7 +679,7 @@ function CosmoReaderBase.read_particle_ids(halo::_HaloOrSubhalo)
     indices = [particleindex(config.particle_types, type) for type in types]
     for t in eachindex(typeranges)
         t in indices ||
-            t == _TRACERS_INDEX ||
+            !isincluded(t) ||
             isempty(typeranges[t]) ||
             throw(
                 ArgumentError(
@@ -659,7 +689,7 @@ function CosmoReaderBase.read_particle_ids(halo::_HaloOrSubhalo)
             )
     end
     requests = ParticleRequest[ParticleRequest(s, type, [:id]) for type in types]
-    filter!(r -> r.group != _TRACERS && !isempty(typeranges[r.index]), requests)
+    filter!(r -> isincluded(r.index) && !isempty(typeranges[r.index]), requests)
     vals, _ = _read_ranges(s, requests, UnitRange{Int}[typeranges[r.index] for r in requests])
     ids = [v[only(r.fields)] for (r, v) in zip(requests, vals)]
     return isempty(ids) ? UInt64[] : _join(identity.(ids))

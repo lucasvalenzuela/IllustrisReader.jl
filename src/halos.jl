@@ -122,14 +122,17 @@ _read_range(dset, range) = ndims(dset) == 1 ? dset[range] : dset[:, range]
 # An uninitialized array for the values of `n` halos or particles in datasets like `dset`.
 _values_array(dset, n) = Array{eltype(dset)}(undef, Base.front(size(dset))..., n)
 
-# Reads the values in `range` of the dataset into the positions `inds` of `vals`, without a temporary array.
-function _read_into!(vals::AbstractArray{T}, inds, dset, range) where {T}
-    # HDF5 would convert other types without checking that the values fit
+# A field has to have the same type `T` in all files, since its values would otherwise be converted.
+_check_type(dset, T::Type) =
     eltype(dset) == T || throw(
         ArgumentError(
             "the dataset $(HDF5.name(dset)) in $(HDF5.filename(dset)) has the type $(eltype(dset)), not $T",
         ),
     )
+
+# Reads the values in `range` of the dataset into the positions `inds` of `vals`, without a temporary array.
+function _read_into!(vals::AbstractArray{T}, inds, dset, range) where {T}
+    _check_type(dset, T)
     colons = ntuple(_ -> :, ndims(vals) - 1)
     copyto!(view(vals, colons..., inds), dset, colons..., range)
     return vals
@@ -180,8 +183,10 @@ function _read_fields(s::IllustrisSnapshot, H::Type, fields, ids::AbstractVector
         selected = sortedids[k:l] .- (sortedids[k] - 1)
         h5open(_file(s.subbase, i - 1), "r") do f
             for (j, field) in pairs(fields)
-                filevals = _read_range(_dataset(f, s, H, field, starts[i + 1] - starts[i]), inds)
+                dset = _dataset(f, s, H, field, starts[i + 1] - starts[i])
+                filevals = _read_range(dset, inds)
                 isassigned(vals, j) || (vals[j] = _similar(filevals, length(ids)))
+                _check_type(dset, eltype(vals[j]))
                 _copy_values!(vals[j], order[k:l], filevals, selected)
             end
         end

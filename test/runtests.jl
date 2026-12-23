@@ -623,7 +623,7 @@ end
             for ids in (Int[], [500])
                 @test IR.read_tracers(s99, [:TracerID], ids).tracers.TracerID == UInt64[]
             end
-            @test_throws "IDs of the particles have to be integers" IR.read_tracers(s99, [:TracerID], [1.0])
+            @test_throws "have to be integers, but one is 1.5" IR.read_tracers(s99, [:TracerID], Any[1, 1.5])
             @test_throws "do not have the field Coordinates" IR.read_tracers(s99, [:pos], [1])
         end
 
@@ -870,6 +870,27 @@ end
             end
             snap = get_snapshot(IllustrisSimulation(dir; name="Box"), 99)
             @test_throws "has the type Float32, not Float64" read_particles(snap, [:gas => [:mass]])
+
+            # the halos 0 and 2 are in the first and last file
+            h5open(joinpath(dir, "output", "groups_099", "fof_subhalo_tab_099.0.hdf5"), "r+") do f
+                masses = read(f["Group/GroupMass"])
+                delete_object(f, "Group/GroupMass")
+                f["Group/GroupMass"] = Float64.(masses)
+            end
+            @test_throws "has the type Float32, not Float64" read_halos(snap, [:mtot])
+            @test_throws "has the type Float32, not Float64" read_halos(snap, [:mtot], [0, 2])
+            @test read_halos(snap, [:mtot], [2]).mtot isa Vector{Float32}
+
+            trees = joinpath(dir, "postprocessing", "trees", "SubLink")
+            nodes = [get_tree_node(Subhalo(snap, id)) for id in 0:4]
+            files = unique(n.file for n in nodes)
+            @test length(files) > 1
+            h5open(joinpath(trees, "tree_extended.$(minimum(files)).hdf5"), "r+") do f
+                vmax = read(f["SubhaloVmax"])
+                delete_object(f, "SubhaloVmax")
+                f["SubhaloVmax"] = Float64.(vmax)
+            end
+            @test_throws "has the type Float32, not Float64" read_prop(nodes, :vmax)
         end
 
         @testset "Offsets of the particles" begin
@@ -1072,12 +1093,18 @@ end
                 @test issubset(h.tracers.ParentID, read_particle_ids(h))
                 found = IR.read_tracers(get_snapshot(h), props, read_particle_ids(h)).tracers
                 @test sort(found.TracerID) == sort(h.tracers.TracerID)
-                # the dark matter particles hold no tracers
-                read_particles!(h, [type => [:id] for type in (:gas, :stars, :wind, :bh)])
-                ids = vcat(h.gas.id, h.stars.id, h.wind.id, h.bh.id)
-                @test IR.read_tracers(get_snapshot(h), props, ids).tracers.TracerID == found.TracerID
+                # the particles that the halo holds do not change
+                h.gas[:mark] = h.gas.id
+                @test IR.read_tracers(h, props).tracers.TracerID == found.TracerID
+                @test haskey(h.gas, :mark) && haskey(h.particles, :tracers)
                 @test h.gas.id == read_particles!(H(s, id), [:gas => [:id]]).gas.id
             end
+            # the first halo in the last file, which has two tracers of gas cells
+            h5open(f -> f["Group/TracerLengthType"][1, 1] = 3, catalogfile(2), "r+")
+            @test_throws "the tracers 1:3 of the halo 1 are not among the 2 tracers" read_particles!(
+                Halo(newsnapshot(), 1),
+                [:tracers => props],
+            )
             h5open(f -> f["Group/TracerLengthType"][1, 1] = 4, catalogfile(0), "r+")
             @test_throws "file 0 of Snapshot 99 of Zoom has 7 tracers in halos, but" read_particles!(
                 Halo(newsnapshot(), 0),

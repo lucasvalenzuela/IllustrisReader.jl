@@ -475,6 +475,7 @@ function CosmoReaderBase.read_prop_simunits(nodes::AbstractVector{IllustrisMerge
                 span = rows[i]:rows[j]
                 filevals = _read_range(dset, span)
                 isassigned(vals) || (vals[] = _similar(filevals, length(order)))
+                _check_type(dset, eltype(vals[]))
                 inds = order[(k + i - 1):(k + j - 1)]
                 _copy_values!(vals[], inds, filevals, rows[i:j] .- (first(span) - 1))
                 i = j + 1
