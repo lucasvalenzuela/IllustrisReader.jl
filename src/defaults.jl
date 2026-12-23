@@ -1,5 +1,5 @@
-# The conversions from the simulation units of the Illustris and IllustrisTNG simulations to comoving units, as the factor and the unit.
-# The factors take the parameters `p` of a snapshot, with the little h `p.h0` and the redshift `p.z`. CosmoReaderBase
+# The conversions from the simulation units of the Illustris and IllustrisTNG simulations to comoving units, as the
+# factor and the unit. The factors take the parameters `p` of a snapshot, with the little h `p.h0` and the redshift `p.z`. CosmoReaderBase
 # multiplies the values by the factor for comoving units, and further by the scale factor a = 1 / (1 + z) to the power
 # of the distance exponent of the property for physical units.
 #
@@ -29,11 +29,9 @@ const _GAUSS = 2.6015198102738577e-6
 const _BFIELD = (p -> _GAUSS * p.h0, u"Gauss")
 const _NONE = (nothing, nothing)
 
-# The kinds of simulations, whose files differ in some fields and particle types.
-const _KINDS = (:tng, :illustris, :zoom)
-
+# The files of the kinds of simulations differ in some fields and particle types.
 _check_kind(kind) =
-    kind in _KINDS ||
+    kind in (:tng, :illustris, :zoom) ||
     throw(ArgumentError("the kind of simulation has to be :tng, :illustris, or :zoom, but is $(repr(kind))"))
 
 # The names of the elements in the metal fractions. Illustris does not have the last value, all other elements.

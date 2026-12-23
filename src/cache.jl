@@ -65,6 +65,39 @@ Base.isempty(c::CacheDict) = isempty(@atomic :acquire c.entries)
 
 Base.empty!(c::CacheDict{K,V}) where {K,V} = (@lock c.lock @atomic :release c.entries = Dict{K,Once{V}}(); c)
 
+# Blocks of `nrows` consecutive rows of the files, by keys that end with the number of the block. The `maxblocks` blocks
+# that were used last are kept, each with the time of its last use, which counts the uses of all blocks.
+mutable struct BlockCache{K,V}
+    const nrows::Int
+    const maxblocks::Int
+    const lock::ReentrantLock
+    const blocks::Dict{K,Tuple{V,Base.RefValue{Int}}}
+    time::Int
+end
+
+BlockCache{K,V}(nrows, maxblocks) where {K,V} =
+    BlockCache{K,V}(nrows, maxblocks, ReentrantLock(), Dict{K,Tuple{V,Base.RefValue{Int}}}(), 0)
+
+# The block of `key`, which `compute()` returns if it is not cached.
+function _cached!(compute, c::BlockCache, key)
+    return @lock c.lock begin
+        c.time += 1
+        entry = get(c.blocks, key, nothing)
+        if isnothing(entry)
+            block = compute()
+            length(c.blocks) >= c.maxblocks &&
+                delete!(c.blocks, argmin(key -> c.blocks[key][2][], keys(c.blocks)))
+            c.blocks[key] = (block, Ref(c.time))
+            block
+        else
+            entry[2][] = c.time
+            entry[1]
+        end
+    end
+end
+
+Base.empty!(c::BlockCache) = (@lock c.lock empty!(c.blocks); c)
+
 
 # The parameters of a snapshot in the attributes of the group `Header`, which the particle files and the group catalogs
 # both have.
@@ -91,6 +124,10 @@ struct ParticleInfo
     masses::Vector{Float64}
 end
 
+# The number of halos of a block, which takes up to 48 bytes per halo, and the largest number of blocks in memory (50 MB).
+const _HALO_BLOCK_ROWS = 2^12
+const _MAX_HALO_BLOCKS = 256
+
 # The objects of a simulation that are read once and kept in memory. Several tasks can use the cache at the same time:
 # each object is read by the first task that needs it, and objects of different keys are read in parallel. A cache
 # belongs to the directory `dir` of the first simulation that uses it.
@@ -103,6 +140,8 @@ mutable struct IllustrisCache
     const catalogs::CacheDict{Int,CatalogStarts}
     const particles::CacheDict{Int,ParticleInfo}
     const emptyfields::CacheDict{Tuple{Int,String,String},Any}
+    # values of halos, by the path of the file, the path of the dataset in it, and the number of the block
+    const haloblocks::BlockCache{Tuple{String,String,Int},Any}
     # the merger trees by their type
     const trees::CacheDict{Symbol,Any}
 end
@@ -116,6 +155,7 @@ IllustrisCache() = IllustrisCache(
     CacheDict{Int,CatalogStarts}(),
     CacheDict{Int,ParticleInfo}(),
     CacheDict{Tuple{Int,String,String},Any}(),
+    BlockCache{Tuple{String,String,Int},Any}(_HALO_BLOCK_ROWS, _MAX_HALO_BLOCKS),
     CacheDict{Symbol,Any}(),
 )
 
@@ -128,6 +168,7 @@ function _clear!(cache::IllustrisCache)
     empty!(cache.catalogs)
     empty!(cache.particles)
     empty!(cache.emptyfields)
+    empty!(cache.haloblocks)
     empty!(cache.trees)
     return cache
 end

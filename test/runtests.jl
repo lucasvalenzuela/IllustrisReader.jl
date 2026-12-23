@@ -452,10 +452,7 @@ end
             @test starts.halos == [0, 1, 1, 3]
             @test starts.subhalos == [0, 2, 5, 5]
             @test read_halos(s98, [:pos]).pos == read_halos(s, [:pos]).pos
-            @test_throws "are for 2 files, but the group catalog has 3" read_halos(
-                get_last_snapshot(sim),
-                [:pos],
-            )
+            @test_throws "are for 2 files, but there are 3 files" read_halos(get_last_snapshot(sim), [:pos])
             @test_throws "do not match its 0 halos" read_halos(get_snapshot(sim, 97), [:pos])
             # offsets that do not match the numbers of halos in the files
             h5open(offsets(99), "w") do f
@@ -794,6 +791,70 @@ end
             end
         end
 
+        @testset "Particle types missing from the config" begin
+            types = IR.default_particle_types()
+            delete!(types, :dm)
+            box = IllustrisSimulation(write_mockdata(realtempdir()); name="Box", particle_types=types)
+            halo = Halo(get_snapshot(box, 99), 0)
+            @test_throws "particles of type 1, which is not in the config of the simulation" read_particle_ids(
+                halo,
+            )
+            @test length(read_particles!(halo, [:gas => [:id]]).gas.id) == 20
+        end
+
+        @testset "Values of halos in blocks" begin
+            dir = write_mockdata(realtempdir())
+            box = IllustrisSimulation(dir; name="Box")
+            snap = get_snapshot(box, 99)
+            ids = read_particle_ids(Halo(snap, 0))
+            node = get_tree_node(Subhalo(snap, 0))
+            offsets = joinpath(dir, "postprocessing", "offsets", "offsets_099.hdf5")
+            mv(offsets, offsets * ".moved")
+            # the offsets of the other halos were read with the ones of the first halo
+            @test read_particle_ids(Halo(snap, 0)) == ids
+            @test read_particle_ids(Halo(snap, 1)) == read_particle_ids(Halo(get_snapshot(sim, 99), 1))
+            @test get_tree_node(Subhalo(snap, 0)) == node
+            IR.clear_cache!(box)
+            mv(offsets * ".moved", offsets)
+            @test read_particle_ids(Halo(snap, 0)) == ids
+
+            file = joinpath(dir, "values.hdf5")
+            nrows = IR._HALO_BLOCK_ROWS
+            vals = reshape(collect(1:(2 * (2nrows + 3))), 2, :)
+            h5open(file, "w") do f
+                f["matrix"] = vals
+                f["vector"] = vals[1, :]
+            end
+            value(path, i) = IR._blockwise_value(f -> f[path], snap, file, path, i)
+            for i in (1, 2, nrows, nrows + 1, 2nrows, 2nrows + 1, 2nrows + 3)
+                @test value("matrix", i) == vals[:, i]
+                @test value("vector", i) == vals[1, i]
+            end
+            IR.clear_cache!(box)
+            @test_throws "has only $(2nrows + 3) values" value("vector", 2nrows + 4)
+        end
+
+        @testset "Blocks used last" begin
+            c = IR.BlockCache{Int,Int}(1, 2)
+            computed = Int[]
+            get_block(k) = IR._cached!(() -> (push!(computed, k); 10k), c, k)
+            @test [get_block(k) for k in (1, 2, 1, 3, 1, 2)] == [10, 20, 10, 30, 10, 20]
+            @test computed == [1, 2, 3, 2]
+            @test length(c.blocks) == 2
+        end
+
+        @testset "Files with different types" begin
+            dir = write_mockdata(realtempdir())
+            file = joinpath(dir, "output", "snapdir_099", "snap_099.0.hdf5")
+            h5open(file, "r+") do f
+                masses = read(f["PartType0/Masses"])
+                delete_object(f, "PartType0/Masses")
+                f["PartType0/Masses"] = Float64.(masses)
+            end
+            snap = get_snapshot(IllustrisSimulation(dir; name="Box"), 99)
+            @test_throws "has the type Float32, not Float64" read_particles(snap, [:gas => [:mass]])
+        end
+
         @testset "Offsets of the particles" begin
             dir = write_mockdata(realtempdir())
             file = joinpath(dir, "postprocessing", "offsets", "offsets_098.hdf5")
@@ -802,7 +863,7 @@ end
             rm(file)
             # the headers of the particle files are read without the offsets file
             @test read_particles(snap, :gas, :id).gas.id == data[:gas]["ParticleIDs"]
-            @test_throws "requires the offsets file $file" read_particle_ids(Halo(snap, 0))
+            @test_throws "require the file $file" read_particle_ids(Halo(snap, 0))
             # particles of a halo that the snapshot does not have
             starts = _mock_halo_starts()[1]
             starts[1, 1] = 30
@@ -1270,6 +1331,7 @@ end
                 subhalo,
             )
             h5open(f -> f["Subhalo/SubLink/RowNum"][1] = 100, offsets, "r+")
+            IR.clear_cache!(box)
             @test_throws "the row 95 is after the last row of the SubLink merger tree" get_tree_node(subhalo)
             smallblocks = IR._open_tree(box, IR._SUBLINK; nrows=2)
             @test_throws "the row 95 is after the last row of the SubLink merger tree" get_tree_node(
@@ -1295,9 +1357,11 @@ end
                 node,
             )
             h5open(f -> delete_object(f, "Subhalo/SubLink"), offsets, "r+")
-            @test_throws "has no offsets of the SubLink merger tree" get_tree_node(subhalo)
+            IR.clear_cache!(box)
+            @test_throws "does not have the dataset Subhalo/SubLink/RowNum" get_tree_node(subhalo)
             rm(offsets)
-            @test_throws "requires the offsets file" get_tree_node(subhalo)
+            IR.clear_cache!(box)
+            @test_throws "require the file" get_tree_node(subhalo)
             rm(joinpath(trees, "SubLink"); recursive=true)
             IR.clear_cache!(box)
             @test !has_tree(box) && has_tree(box; type=:lhalotree)

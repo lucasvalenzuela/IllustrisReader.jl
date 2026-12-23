@@ -62,7 +62,7 @@ end
 function _checked_starts(starts, nfiles, total, what, s)
     length(starts) == nfiles || throw(
         DimensionMismatch(
-            "the offsets of the $what of $s are for $(length(starts)) files, but the group catalog has $nfiles",
+            "the offsets of the $what of $s are for $(length(starts)) files, but there are $nfiles files with them",
         ),
     )
     push!(starts, total)
@@ -78,6 +78,14 @@ function _check_id(id, total, H::Type, s::IllustrisSnapshot)
     0 <= id < total ||
         throw(ArgumentError("the $(_kind(H)) ID $id is outside of the IDs 0:$(total - 1) of $s"))
     return nothing
+end
+
+# The index of the file of the group catalog with the halo, and the 1-based index of the halo in it, where `starts` are the
+# IDs of the first halo in each file.
+function _file_index(halo::_HaloOrSubhalo, starts)
+    _check_id(halo.id, last(starts), _halo_type(halo), get_snapshot(halo))
+    i = searchsortedlast(starts, halo.id)
+    return i, halo.id - starts[i] + 1
 end
 
 # The field of the group catalog with the property `prop`.
@@ -111,6 +119,22 @@ end
 
 _read_range(dset, range) = ndims(dset) == 1 ? dset[range] : dset[:, range]
 
+# An uninitialized array for the values of `n` halos or particles in datasets like `dset`.
+_values_array(dset, n) = Array{eltype(dset)}(undef, Base.front(size(dset))..., n)
+
+# Reads the values in `range` of the dataset into the positions `inds` of `vals`, without a temporary array.
+function _read_into!(vals::AbstractArray{T}, inds, dset, range) where {T}
+    # HDF5 would convert other types without checking that the values fit
+    eltype(dset) == T || throw(
+        ArgumentError(
+            "the dataset $(HDF5.name(dset)) in $(HDF5.filename(dset)) has the type $(eltype(dset)), not $T",
+        ),
+    )
+    colons = ntuple(_ -> :, ndims(vals) - 1)
+    copyto!(view(vals, colons..., inds), dset, colons..., range)
+    return vals
+end
+
 # Calls `f(i, range)` for the files with halos, with the index `i` of the file and the 1-based indices `range` of its
 # halos in the snapshot.
 function _foreach_file(f, starts)
@@ -130,9 +154,9 @@ function _read_fields(s::IllustrisSnapshot, H::Type, fields, ::Nothing)
     _foreach_file(starts) do i, range
         h5open(_file(s.subbase, i - 1), "r") do f
             for (j, field) in pairs(fields)
-                filevals = read(_dataset(f, s, H, field, length(range)))
-                isassigned(vals, j) || (vals[j] = _similar(filevals, n))
-                _copy_values!(vals[j], range, filevals, axes(filevals, ndims(filevals)))
+                dset = _dataset(f, s, H, field, length(range))
+                isassigned(vals, j) || (vals[j] = _values_array(dset, n))
+                _read_into!(vals[j], range, dset, 1:length(range))
             end
         end
     end
@@ -193,14 +217,42 @@ function _read_fields(halo::_HaloOrSubhalo, fields)
     s = get_snapshot(halo)
     H = _halo_type(halo)
     starts = _starts(s, H)
-    _check_id(halo.id, last(starts), H, s)
-    i = searchsortedlast(starts, halo.id)
-    ind = halo.id - starts[i] + 1
+    i, ind = _file_index(halo, starts)
     return h5open(_file(s.subbase, i - 1), "r") do f
         map(fields) do field
             dset = _dataset(f, s, H, field, starts[i + 1] - starts[i])
             ndims(dset) == 1 ? dset[ind] : dset[:, ind]
         end
+    end
+end
+
+# The value of the 1-based index `i` in the dataset `path` of the file, or its column if it has several values. The values
+# around it are kept in memory, so that a loop over many halos does not open the file for each of them. `get_dataset`
+# returns the dataset from the open file.
+function _blockwise_value(get_dataset, s::IllustrisSnapshot, file, path, i)
+    c = _cache(get_simulation(s)).haloblocks
+    k, j = divrem(i - 1, c.nrows)
+    block = _cached!(c, (file, path, k)) do
+        isfile(file) || throw(
+            ArgumentError("the particles and merger trees of single halos of $s require the file $file"),
+        )
+        h5open(file, "r") do f
+            dset = get_dataset(f)
+            n = size(dset)[end]
+            i <= n ||
+                throw(DimensionMismatch("the dataset $path in $file has only $n values, but needs $i"))
+            _read_range(dset, (k * c.nrows + 1):min((k + 1) * c.nrows, n))
+        end
+    end
+    return ndims(block) == 1 ? block[j + 1] : block[:, j + 1]
+end
+
+# The value of the halo or subhalo with the ID `id` in the dataset `path` of the offsets file.
+function _offsets_value(s::IllustrisSnapshot, path, id)
+    file = _offsets_file(s)
+    return _blockwise_value(s, file, path, id + 1) do f
+        haskey(f, path) || throw(ArgumentError("the offsets file $file does not have the dataset $path"))
+        f[path]::HDF5.Dataset
     end
 end
 
@@ -239,11 +291,10 @@ end
 function CosmoReaderBase.has_prop(halo::_HaloOrSubhalo, prop::Symbol)
     s = get_snapshot(halo)
     H = _halo_type(halo)
-    starts = _starts(s, H)
-    _check_id(halo.id, last(starts), H, s)
+    i, _ = _file_index(halo, _starts(s, H))
     c = _property_config(s, H)
     haskey(c, prop) || return false
-    file = _file(s.subbase, searchsortedlast(starts, halo.id) - 1)
+    file = _file(s.subbase, i - 1)
     return h5open(f -> _has_field(f, H, c[prop]), file, "r")
 end
 

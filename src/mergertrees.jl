@@ -11,7 +11,7 @@
 # - The fields are directly in the file. In LHaloTree, each tree has a group in the file.
 # - The rows are depth-first, so that a node and all its progenitors can be read as one range.
 # `renamed` are the fields with another name than in the group catalogs.
-struct TreeFormat
+@kwdef struct TreeFormat
     type::Symbol
     name::String
     files::Regex
@@ -22,40 +22,37 @@ struct TreeFormat
     first_in_fof::String
     next_in_fof::String
     subhaloid::String
-    renamed::Dict{String,String}
+    renamed::Dict{String,String} = Dict{String,String}()
 end
 
-const _SUBLINK = TreeFormat(
-    :sublink,
-    "SubLink",
-    r"^tree_extended\.([0-9]+)\.hdf5$",
-    true,
-    "FirstProgenitorID",
-    "NextProgenitorID",
-    "DescendantID",
-    "FirstSubhaloInFOFGroupID",
-    "NextSubhaloInFOFGroupID",
-    "SubfindID",
-    Dict{String,String}(),
+_sublink_format(type, name) = TreeFormat(;
+    type,
+    name,
+    files=r"^tree_extended\.([0-9]+)\.hdf5$",
+    issublink=true,
+    first_progenitor="FirstProgenitorID",
+    next_progenitor="NextProgenitorID",
+    descendant="DescendantID",
+    first_in_fof="FirstSubhaloInFOFGroupID",
+    next_in_fof="NextSubhaloInFOFGroupID",
+    subhaloid="SubfindID",
 )
-# The merger trees that follow the stars and star-forming gas of the subhalos, in the format of SubLink.
-const _SUBLINK_GAL = TreeFormat(
-    :sublink_gal,
-    "SubLink_gal",
-    ntuple(i -> getfield(_SUBLINK, i + 2), fieldcount(TreeFormat) - 2)...,
-)
-const _LHALOTREE = TreeFormat(
-    :lhalotree,
-    "LHaloTree",
-    r"^trees_sf[0-9]+_[0-9]+\.([0-9]+)\.hdf5$",
-    false,
-    "FirstProgenitor",
-    "NextProgenitor",
-    "Descendant",
-    "FirstHaloInFOFGroup",
-    "NextHaloInFOFGroup",
-    "SubhaloNumber",
-    Dict("SubhaloVmax" => "SubhaloVMax", "SubhaloIDMostbound" => "SubhaloIDMostBound"),
+
+const _SUBLINK = _sublink_format(:sublink, "SubLink")
+# The merger trees that follow the stars and star-forming gas of the subhalos.
+const _SUBLINK_GAL = _sublink_format(:sublink_gal, "SubLink_gal")
+const _LHALOTREE = TreeFormat(;
+    type=:lhalotree,
+    name="LHaloTree",
+    files=r"^trees_sf[0-9]+_[0-9]+\.([0-9]+)\.hdf5$",
+    issublink=false,
+    first_progenitor="FirstProgenitor",
+    next_progenitor="NextProgenitor",
+    descendant="Descendant",
+    first_in_fof="FirstHaloInFOFGroup",
+    next_in_fof="NextHaloInFOFGroup",
+    subhaloid="SubhaloNumber",
+    renamed=Dict("SubhaloVmax" => "SubhaloVMax", "SubhaloIDMostbound" => "SubhaloIDMostBound"),
 )
 const _TREE_FORMATS = (_SUBLINK, _SUBLINK_GAL, _LHALOTREE)
 
@@ -70,24 +67,6 @@ struct TreeBlock
     snapshotid::Vector{Int16}
     subhaloid::Vector{Int32}
 end
-
-# The blocks of rows that were used last, by the number of the file, the number of the tree in it, and the number of the
-# block. Each block is stored with the time of its last use, which counts the uses of all blocks.
-mutable struct TreeBlocks
-    const nrows::Int
-    const maxblocks::Int
-    const lock::ReentrantLock
-    const blocks::Dict{NTuple{3,Int},Tuple{TreeBlock,Base.RefValue{Int}}}
-    time::Int
-end
-
-TreeBlocks(nrows, maxblocks) = TreeBlocks(
-    nrows,
-    maxblocks,
-    ReentrantLock(),
-    Dict{NTuple{3,Int},Tuple{TreeBlock,Base.RefValue{Int}}}(),
-    0,
-)
 
 # The number of rows of a block, which takes 26 bytes per row, and the largest number of blocks in memory (436 MB).
 const _BLOCK_ROWS = 2^16
@@ -109,7 +88,8 @@ mutable struct IllustrisMergerTree <: CosmoReaderBase.AbstractMergerTree{Illustr
     const files::Dict{Int,String}
     const fields::Set{String}
     const config::PropertyConfig{String}
-    const blocks::TreeBlocks
+    # by the number of the file, the number of the tree in it, and the number of the block
+    const blocks::BlockCache{NTuple{3,Int},TreeBlock}
     # the 0-based first row of each file among the rows of all files for SubLink
     const starts::Once{Vector{Int}}
     # the parameters of the unit conversions of all snapshots, or `nothing` if they are only in the snapshot headers
@@ -261,7 +241,7 @@ function _open_tree(sim::IllustrisSimulation, format::TreeFormat; nrows=_BLOCK_R
         files,
         fields,
         _default_tree_config(),
-        TreeBlocks(nrows, maxblocks),
+        BlockCache{NTuple{3,Int},TreeBlock}(nrows, maxblocks),
         Once{Vector{Int}}(),
         Once{Union{Nothing,Vector{CosmoReaderBase.SnapParams{Float64,Float64}}}}(),
     )
@@ -291,21 +271,7 @@ _read_ints(dset, range) = Vector{Int}(_read_range(dset, range))::Vector{Int}
 function _block(n::IllustrisMergerTreeNode)
     b = n.tree.blocks
     k, i = divrem(n.row - 1, b.nrows)
-    key = (n.file, n.group, k)
-    block = @lock b.lock begin
-        b.time += 1
-        entry = get(b.blocks, key, nothing)
-        if isnothing(entry)
-            newblock = _read_block(n.tree, n.file, n.group, k * b.nrows)
-            length(b.blocks) >= b.maxblocks &&
-                delete!(b.blocks, argmin(key -> b.blocks[key][2][], keys(b.blocks)))
-            b.blocks[key] = (newblock, Ref(b.time))
-            newblock
-        else
-            entry[2][] = b.time
-            entry[1]
-        end
-    end
+    block = _cached!(() -> _read_block(n.tree, n.file, n.group, k * b.nrows), b, (n.file, n.group, k))
     i < length(block.snapshotid) || throw(
         ArgumentError(
             "the row $(n.row) is after the last row of the $(n.tree) in $(_tree_file(n.tree, n.file))",
@@ -406,29 +372,22 @@ end
 
 # The number of the file, the number of the tree in it, and the row of the node of the subhalo, or `nothing`.
 function _node_location(tree::IllustrisMergerTree, s::IllustrisSnapshot, id)
-    file = _offsets_file(s)
-    isfile(file) ||
-        throw(ArgumentError("finding the subhalos of $s in the $tree requires the offsets file $file"))
-    return h5open(file, "r") do f
-        path = "Subhalo/$(tree.format.name)"
-        haskey(f, path) || throw(ArgumentError("the offsets file $file has no offsets of the $tree"))
-        value(field) = Int((f["$path/$field"]::HDF5.Dataset)[id + 1])
-        if tree.format.issublink
-            row = value("RowNum")
-            row < 0 && return nothing
-            starts = _get!(() -> _read_tree_starts(tree, f), tree.starts)
-            i = searchsortedlast(starts, row)
-            return i - 1, 0, row - starts[i] + 1
-        else
-            location = (value("File"), value("Num"), value("Index") + 1)
-            return location[2] < 0 ? nothing : location
-        end
+    value(field) = Int(_offsets_value(s, "Subhalo/$(tree.format.name)/$field", id))
+    if tree.format.issublink
+        row = value("RowNum")
+        row < 0 && return nothing
+        starts = _get!(() -> _read_tree_starts(tree, _offsets_file(s)), tree.starts)
+        i = searchsortedlast(starts, row)
+        return i - 1, 0, row - starts[i] + 1
+    else
+        location = (value("File"), value("Num"), value("Index") + 1)
+        return location[2] < 0 ? nothing : location
     end
 end
 
 # All offsets files have the same first rows of the files of the tree.
-function _read_tree_starts(tree::IllustrisMergerTree, offsets)
-    starts = Vector{Int}(read(offsets["FileOffsets/$(tree.format.name)"]::HDF5.Dataset))
+function _read_tree_starts(tree::IllustrisMergerTree, file)
+    starts = h5open(f -> Vector{Int}(read(f["FileOffsets/$(tree.format.name)"]::HDF5.Dataset)), file, "r")
     issetequal(keys(tree.files), 0:(length(starts) - 1)) || throw(
         ArgumentError(
             "the offsets of the $tree are for $(length(starts)) files, but it has the files with the numbers " *

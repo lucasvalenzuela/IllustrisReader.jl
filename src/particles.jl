@@ -205,14 +205,8 @@ function _read_ranges(s::IllustrisSnapshot, requests, ranges)
                 n = starts[i + 1] - starts[i]
                 for field in r.fields
                     dset = _dataset(f, s, r, field, n)
-                    filevals = length(filerange) == n ? read(dset) : _read_range(dset, filerange .- starts[i])
-                    dest = get!(() -> _similar(filevals, length(range)), v, field)
-                    _copy_values!(
-                        dest,
-                        filerange .- (first(range) - 1),
-                        filevals,
-                        axes(filevals, ndims(filevals)),
-                    )
+                    dest = get!(() -> _values_array(dset, length(range)), v, field)
+                    _read_into!(dest, filerange .- (first(range) - 1), dset, filerange .- starts[i])
                 end
             end
         end
@@ -503,12 +497,15 @@ end
 # The 1-based ranges of the particles of the halo in the snapshot, by particle type.
 function _particle_ranges(halo::_HaloOrSubhalo)
     s = get_snapshot(halo)
-    group = _group(_halo_type(halo))
-    numbers = only(_read_fields(halo, (group * "LenType",)))
-    file = _offsets_file(s)
-    isfile(file) ||
-        throw(ArgumentError("reading the particles of halos of $s requires the offsets file $file"))
-    starts = h5open(f -> (f["$group/SnapByType"]::HDF5.Dataset)[:, halo.id + 1], file, "r")
+    H = _halo_type(halo)
+    group = _group(H)
+    catalogstarts = _starts(s, H)
+    i, ind = _file_index(halo, catalogstarts)
+    field = group * "LenType"
+    numbers = _blockwise_value(s, _file(s.subbase, i - 1), "$group/$field", ind) do f
+        _dataset(f, s, H, field, catalogstarts[i + 1] - catalogstarts[i])
+    end
+    starts = _offsets_value(s, "$group/SnapByType", halo.id)
     info = _particle_info(s)
     return map(eachindex(info.starts, starts, numbers)) do t
         range = (Int(starts[t]) + 1):(Int(starts[t]) + Int(numbers[t]))
@@ -516,7 +513,7 @@ function _particle_ranges(halo::_HaloOrSubhalo)
             (first(range) >= 1 && last(range) <= last(info.starts[t])) ||
             throw(
                 ArgumentError(
-                    "the particles $range of type $(t - 1) of the $(_kind(_halo_type(halo))) $(halo.id) are not among " *
+                    "the particles $range of type $(t - 1) of the $(_kind(H)) $(halo.id) are not among " *
                     "the $(last(info.starts[t])) particles of $s",
                 ),
             )
@@ -532,26 +529,8 @@ end
 # type of parents through all files, so the ones of the first halo in the file are subtracted.
 function _tracer_ranges(halo::_HaloOrSubhalo)
     s = get_snapshot(halo)
-    H = _halo_type(halo)
-    catalogstarts = _starts(s, H)
-    _check_id(halo.id, last(catalogstarts), H, s)
-    i = searchsortedlast(catalogstarts, halo.id)
-    ind = halo.id - catalogstarts[i] + 1
-    lens, offsets, filestarts, filenumbers = h5open(_file(s.subbase, i - 1), "r") do f
-        # without this check, the result would be empty, since the group catalogs count no tracers for the halos
-        _has_field(f, H, "TracerOffsetType") || throw(
-            ArgumentError(
-                "the tracers of a halo of $s cannot be read directly, since the files do not order the tracers by " *
-                "halo; read the tracers of the snapshot and select the ones whose ParentID is the ID of a particle " *
-                "of the halo",
-            ),
-        )
-        column(H, field, k) = Vector{Int}((f["$(_group(H))/$field"]::HDF5.Dataset)[:, k])
-        n = size(f["Group/TracerOffsetType"]::HDF5.Dataset, 2)
-        starts = column(Halo, "TracerOffsetType", 1)
-        ends = column(Halo, "TracerOffsetType", n) .+ column(Halo, "TracerLengthType", n)
-        column(H, "TracerLengthType", ind), column(H, "TracerOffsetType", ind), starts, ends .- starts
-    end
+    i, ind = _file_index(halo, _starts(s, _halo_type(halo)))
+    lens, offsets, filestarts, filenumbers = _read_tracer_offsets(s, _halo_type(halo), i, ind)
     starts = _particle_info(s).starts[_TRACERS_INDEX]
     ntracers = starts[i + 1] - starts[i]
     sum(filenumbers) == ntracers || throw(
@@ -564,6 +543,30 @@ function _tracer_ranges(halo::_HaloOrSubhalo)
     return map(groupstarts, offsets, filestarts, lens) do groupstart, offset, filestart, len
         start = groupstart + offset - filestart
         (start + 1):(start + len)
+    end
+end
+
+# Reads the numbers and offsets of the tracers from the file `i` of the group catalog, by the type of the parent
+# particles: those of the halo or subhalo with the index `ind` in the file, the offsets of the first halo in the file, and
+# the numbers of tracers of all halos in the file.
+function _read_tracer_offsets(s::IllustrisSnapshot, H::Type, i, ind)
+    return h5open(_file(s.subbase, i - 1), "r") do f
+        # without this check, the result would be empty, since the group catalogs count no tracers for the halos
+        _has_field(f, H, "TracerOffsetType") || throw(
+            ArgumentError(
+                "the tracers of a halo of $s cannot be read directly, since the files do not order the tracers by " *
+                "halo; read the tracers of the snapshot and select the ones whose ParentID is the ID of a particle " *
+                "of the halo",
+            ),
+        )
+        column(H, field, k) = Vector{Int}((f["$(_group(H))/$field"]::HDF5.Dataset)[:, k])
+        n = size(f["Group/TracerOffsetType"]::HDF5.Dataset, 2)
+        filestarts = column(Halo, "TracerOffsetType", 1)
+        fileends = column(Halo, "TracerOffsetType", n) .+ column(Halo, "TracerLengthType", n)
+        column(H, "TracerLengthType", ind),
+        column(H, "TracerOffsetType", ind),
+        filestarts,
+        fileends .- filestarts
     end
 end
 
@@ -588,9 +591,22 @@ end
 
 function CosmoReaderBase.read_particle_ids(halo::_HaloOrSubhalo)
     s = get_snapshot(halo)
+    config = CosmoReaderBase.get_config(get_simulation(s))
     # the types in the files, whose stars include the wind particles
-    types = _file_types(CosmoReaderBase.get_config(get_simulation(s)))
+    types = _file_types(config)
     typeranges = _particle_ranges(halo)
+    indices = [particleindex(config.particle_types, type) for type in types]
+    for t in eachindex(typeranges)
+        t in indices ||
+            t == _TRACERS_INDEX ||
+            isempty(typeranges[t]) ||
+            throw(
+                ArgumentError(
+                    "$halo has $(length(typeranges[t])) particles of type $(t - 1), which is not in the config of the " *
+                    "simulation; TNG-Cluster needs the keyword argument kind=:zoom",
+                ),
+            )
+    end
     requests = ParticleRequest[ParticleRequest(s, type, [:id]) for type in types]
     filter!(r -> r.group != _TRACERS && !isempty(typeranges[r.index]), requests)
     vals, _ = _read_ranges(s, requests, UnitRange{Int}[typeranges[r.index] for r in requests])
