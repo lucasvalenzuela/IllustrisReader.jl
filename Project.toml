@@ -1,10 +1,32 @@
 name = "IllustrisReader"
 uuid = "cafd9df8-caec-4d4b-9f4f-8a000d6c0d3b"
-authors = ["Lucas Valenzuela"]
 version = "0.1.0"
-
-[compat]
-julia = "1.12"
+authors = ["Lucas Valenzuela"]
 
 [workspace]
 projects = ["docs", "test"]
+
+[deps]
+CosmoParticles = "b2fead7a-f6ae-4e5b-9c3d-9b85ace3042d"
+CosmoReaderBase = "6579406a-6dd7-4184-8517-ba945250c43d"
+Cosmology = "76746363-e552-5dba-9a5a-cef6fa9cc5ab"
+FillArrays = "1a297f60-69ca-5386-bcde-b61e274b549b"
+HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
+NamedRowArrays = "24b07f33-2be9-49a8-8558-3b162e5e4048"
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+Reexport = "189a3867-3050-52da-a836-e630ba90ab69"
+Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+UnitfulAstro = "6112ee07-acf9-5e0f-b108-d242c714bf9f"
+
+[compat]
+CosmoParticles = "0.4"
+CosmoReaderBase = "0.5.7"
+Cosmology = "1"
+FillArrays = "1"
+HDF5 = "0.17"
+NamedRowArrays = "0.2"
+PrecompileTools = "1.2"
+Reexport = "1.1"
+Unitful = "1.29"
+UnitfulAstro = "1"
+julia = "1.12"

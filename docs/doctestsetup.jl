@@ -2,4 +2,19 @@
 using Documenter: DocMeta
 using IllustrisReader
 
-DocMeta.setdocmeta!(IllustrisReader, :DocTestSetup, :(using IllustrisReader); recursive=true)
+# The mock output of a simulation of the tests, written once for all doctests.
+module IllustrisReaderDocs
+include(joinpath(@__DIR__, "..", "test", "mockdata.jl"))
+const DIR = write_mockdata(mktempdir())
+end
+
+DocMeta.setdocmeta!(
+    IllustrisReader,
+    :DocTestSetup,
+    quote
+        using IllustrisReader
+        dir = Main.IllustrisReaderDocs.DIR
+        sim = IllustrisSimulation(dir; name="Box")
+    end;
+    recursive=true,
+)
