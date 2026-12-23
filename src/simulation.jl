@@ -40,8 +40,14 @@ end
 
 CosmoReaderBase.CosmoSimulation(config::IllustrisReaderConfig, dir) = IllustrisSimulation(config, dir)
 
-IllustrisSimulation(dir; name=basename(rstrip(abspath(dir), '/')), kwargs...) =
+IllustrisSimulation(dir; name=_dir_name(dir), kwargs...) =
     IllustrisSimulation(IllustrisReaderConfig(; name, kwargs...), dir)
+
+# The name of the directory, also if its path ends with a path separator, for which `basename` is empty.
+function _dir_name(dir)
+    path = abspath(dir)
+    return isempty(basename(path)) ? basename(dirname(path)) : basename(path)
+end
 
 # The cache belongs to the directory of the first simulation that uses it, so that the cached objects of a directory
 # are not returned for another one.

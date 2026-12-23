@@ -237,7 +237,7 @@ end
         # the name is the one of the given directory, also if it is a symbolic link
         link = joinpath(realtempdir(), "TNG50-1")
         symlink(MOCKDIR, link)
-        for dir in (link, link * "/")
+        for dir in (link, link * "/", link * "//", joinpath(link, ""))
             linked = IllustrisSimulation(dir)
             @test CRB.get_name(linked) == "TNG50-1"
             @test CRB.get_dir(linked) == MOCKDIR
@@ -1546,7 +1546,8 @@ end
             @test_throws "TNG_DIR is \"/path/to/nowhere\"" TNG50()
         end
         home = realtempdir()
-        withenv("TNG_DIR" => nothing, "HOME" => home) do
+        # the home directory is USERPROFILE on Windows
+        withenv("TNG_DIR" => nothing, "HOME" => home, "USERPROFILE" => home) do
             @test_throws "set the environment variable TNG_DIR" TNG50()
             mkdir(joinpath(home, "sims.TNG"))
             @test IR.get_tng_dir() == joinpath(home, "sims.TNG")
