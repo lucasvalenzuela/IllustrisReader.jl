@@ -5,14 +5,17 @@
 # SubLink stores the nodes depth-first: a node is followed by its first progenitor and all progenitors of that, then by
 # its next progenitor. So a node and all its progenitors are consecutive rows, as is a main branch.
 
-# The names of the files and fields of a type of merger tree. The links are the IDs of the linked nodes, which increase by
-# 1 from row to row, for `linkids=true`, or else the 0-based rows in the tree. `renamed` are the fields with another name
-# than in the group catalogs.
+# The names of the files and fields of a type of merger tree. `issublink` is whether it has the format of SubLink:
+# - The links are the IDs of the linked nodes, which increase by 1 from row to row. In LHaloTree, they are the 0-based rows
+#   in the same tree.
+# - The fields are directly in the file. In LHaloTree, each tree has a group in the file.
+# - The rows are depth-first, so that a node and all its progenitors can be read as one range.
+# `renamed` are the fields with another name than in the group catalogs.
 struct TreeFormat
     type::Symbol
     name::String
     files::Regex
-    linkids::Bool
+    issublink::Bool
     first_progenitor::String
     next_progenitor::String
     descendant::String
@@ -250,7 +253,7 @@ function _open_tree(sim::IllustrisSimulation, format::TreeFormat; nrows=_BLOCK_R
         ),
     )
     fields = h5open(files[minimum(keys(files))], "r") do f
-        Set{String}(keys(format.linkids ? f : f["Tree0"]::HDF5.Group))
+        Set{String}(keys(format.issublink ? f : f["Tree0"]::HDF5.Group))
     end
     return IllustrisMergerTree(
         sim,
@@ -275,7 +278,7 @@ end
 
 # Calls `f` with the file or the group in the file that holds the fields of the tree with the number `group`.
 _open_group(f, tree::IllustrisMergerTree, file, group) = h5open(_tree_file(tree, file), "r") do io
-    f(tree.format.linkids ? io : io["Tree$group"]::HDF5.Group)
+    f(tree.format.issublink ? io : io["Tree$group"]::HDF5.Group)
 end
 
 _tree_dataset(g, field) = g[field]::HDF5.Dataset
@@ -339,7 +342,7 @@ end
 function _link_rows(g, format::TreeFormat, range, total)
     # the number that is added to a link for its row
     shifts =
-        format.linkids ? range .- _read_ints(_tree_dataset(g, "SubhaloID"), range) : fill(1, length(range))
+        format.issublink ? range .- _read_ints(_tree_dataset(g, "SubhaloID"), range) : fill(1, length(range))
     return function (field)
         links = _read_ints(_tree_dataset(g, field), range)
         rows = map((link, shift) -> link < 0 ? 0 : link + shift, links, shifts)
@@ -410,7 +413,7 @@ function _node_location(tree::IllustrisMergerTree, s::IllustrisSnapshot, id)
         path = "Subhalo/$(tree.format.name)"
         haskey(f, path) || throw(ArgumentError("the offsets file $file has no offsets of the $tree"))
         value(field) = Int((f["$path/$field"]::HDF5.Dataset)[id + 1])
-        if tree.format.linkids
+        if tree.format.issublink
             row = value("RowNum")
             row < 0 && return nothing
             starts = _get!(() -> _read_tree_starts(tree, f), tree.starts)
@@ -588,7 +591,7 @@ end
 
 # In SubLink, the last descendant and all its progenitors are consecutive rows in the order of the default method.
 function CosmoReaderBase.nodes_in_tree(node::IllustrisMergerTreeNode)
-    node.tree.format.linkids ||
+    node.tree.format.issublink ||
         return invoke(nodes_in_tree, Tuple{CosmoReaderBase.AbstractSimulationMergerTreeNode}, node)
     root = _last_descendant(node)
     n = _open_group(root.tree, root.file, root.group) do g
@@ -614,7 +617,8 @@ function CosmoReaderBase.read_tree(
             "other subhalos of a halo can be in other trees; use the functions of these names with the nodes",
         ),
     )
-    tree.format.linkids || return invoke(
+    # the general method, which follows the links from node to node
+    tree.format.issublink || return invoke(
         read_tree,
         Tuple{CosmoReaderBase.AbstractMergerTree,CosmoReaderBase.AbstractHalo,Tuple,Tuple,Tuple},
         tree,
